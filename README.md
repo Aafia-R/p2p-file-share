@@ -533,28 +533,7 @@ Shared interfaces and configuration should be integrated early enough that teamm
 
 ---
 
-## 10. Current Implementation Status
 
-| Component | Responsibility | Status |
-|---|---|---|
-| Project structure | Shared | Planned |
-| settings.py | Part 1 | Implemented |
-| messages.py | Part 1 | Implemented; testing pending |
-| test file generator | Part 1 | Pending |
-| Manifest generator | Part 1 | Pending |
-| File verifier | Part 1 | Pending |
-| Tracker | Part 1 | Pending |
-| Dashboard | Part 1 | Pending |
-| Docker setup | Part 1 | Pending |
-| Download manager | Part 2 | Pending |
-| Chunk storage | Part 2 | Pending |
-| Upload handler | Part 3 | Pending |
-| Peer integration | Part 3 | Pending |
-| Experiments and graphs | Shared | Pending |
-
-Update this table as implementation progresses.
-
----
 
 ## 11. .gitignore
 
@@ -583,4 +562,110 @@ The final system should demonstrate:
 - Performance evaluation under different network conditions.
 - Monitoring through a live dashboard.
 
+
+ ---
+ ---
+## File Generation and Verification Tools
+
+The project includes three Python utilities for generating test files, creating chunk manifests, and verifying file integrity.
+
+### 1. Test File Generator
+
+File: `tools/make_test_file.py`
+
+Generates a deterministic 64 MiB binary test file.
+
+- Output: `data/testfile.bin`
+- File size: 64 MiB (67,108,864 bytes)
+- Generates data in 1 MiB blocks to avoid loading the entire file into memory.
+- Uses a fixed random seed (`42`) for repeatability within the same Python version.
+
+Run from the repository root:
+
+```powershell
+python -m tools.make_test_file
+```
+
+### 2. Manifest Generator
+
+File: `tools/make_manifest.py`
+
+Reads the generated test file and creates a JSON manifest containing:
+
+- Original filename and file size.
+- Chunk size and total number of chunks.
+- Hashing algorithm (SHA-256).
+- Individual SHA-256 hash for each chunk.
+- Overall SHA-256 hash of the complete file.
+
+Project configuration:
+
+| Setting | Value |
+|---|---:|
+| File size | 64 MiB |
+| Chunk size | 256 KiB |
+| Number of chunks | 256 |
+| Hash algorithm | SHA-256 |
+
+Output: `data/manifest.json`
+
+Run:
+
+```powershell
+python -m tools.make_manifest
+```
+
+### 3. File Verification Tool
+
+File: `tools/verify_file.py`
+
+Verifies a file against the hashes stored in a manifest.
+
+It checks:
+
+1. Whether the file exists.
+2. Whether its size matches the manifest.
+3. Whether every chunk has the expected SHA-256 hash.
+4. Whether the overall file hash matches.
+
+The tool collects corrupted chunk indexes instead of stopping at the first corrupted chunk.
+
+Run:
+
+```powershell
+python -m tools.verify_file <file> [manifest.json]
+```
+
+Example:
+
+```powershell
+python -m tools.verify_file data/testfile.bin
+```
+
+The manifest defaults to `data/manifest.json` if no second argument is provided.
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | Verification successful |
+| 1 | Verification failed |
+| 2 | Missing required command-line argument |
+
+### Testing Results
+
+The following normal-case checks have been completed successfully:
+
+- Generated the 64 MiB test file.
+- Generated a manifest containing 256 chunk hashes.
+- Verified all 256 chunks against the original file.
+- Confirmed that the overall file hash matches.
+
+Reference file hash for the generated test file:
+
+`45581d305941fbabc46eac1027f88e99fdc8dfd3de474343dc93a61766d2fd61`
+
+### Execution Convention
+
+Project Python modules should be executed from the repository root using module execution (`python -m`) to ensure imports from `common` resolve correctly.
 

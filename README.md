@@ -1076,3 +1076,49 @@ Extended the tracker integration tests in `tests/dummy_peer.py` to verify:
 - Revival of previously inactive peers after a heartbeat.
 
 **Result:** All reported integration test checks passed, including heartbeat timeout detection and peer revival.
+
+---
+
+### Bad Peer (Corruption Testing)
+
+`tests/bad_peer.py` simulates a malicious or faulty peer that deliberately sends corrupted file chunks. It is used to test whether downloaders can detect corrupted data through SHA-256 verification and recover by requesting chunks from another peer.
+
+**Features:**
+- Registers with the tracker as a seeder (`is_seed=True`).
+- Advertises all 256 chunks through the `HAVE` response.
+- Serves the original test file and manifest.
+- Randomly selects a subset of chunks to corrupt.
+- Uses a fixed random seed (`42` by default), making corruption reproducible.
+- Flips one bit in the first byte of each selected chunk.
+- Supports configurable peer ID, port, corruption rate, and random seed.
+
+**Run:**
+
+Start the tracker first, then run:
+
+```powershell
+python -m tests.bad_peer
+```
+
+To customize corruption:
+
+```powershell
+python -m tests.bad_peer --corrupt-rate 0.2 --seed 42
+```
+
+**Default configuration:**
+- Peer ID: `bad_peer`
+- Port: `9103`
+- Corruption rate: `20%`
+- Random seed: `42`
+- Expected corrupted chunks: `51 out of 256`
+
+**Integration testing:**
+
+The bad peer is intended for testing downloader integrity verification and retry behaviour.
+
+Two scenarios will be tested during integration:
+1. With a good seeder available, the downloader should obtain valid chunks and complete the file with the correct SHA-256 hash.
+2. With only the bad peer available, corrupted chunks should fail hash verification and eventually exhaust the configured retry attempts without causing an infinite retry loop.
+
+Full corruption and recovery testing is deferred until the downloader implementation is integrated.

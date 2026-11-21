@@ -56,6 +56,8 @@ REGISTER_RETRY_DELAY = 2
 DISCOVERY_TIMEOUT = 60        # downloader: how long to wait for a usable peer
 DISCOVERY_RETRY_DELAY = 2
 WAITING_LOG_INTERVAL = 10     # downloader: "waiting for peers" log period
+DOWNLOAD_ATTEMPTS = 3         # start_download tries (transient errors only)
+DOWNLOAD_RETRY_DELAY = 2
 
 
 class StartupError(Exception):
@@ -100,7 +102,14 @@ def _is_int(value):
 
 
 def validate_manifest(m):
-    """Raise ValueError (with the reason) unless m is a usable manifest."""
+    """Raise ValueError (with the reason) unless m is a usable manifest.
+
+    LIMITATION: this checks the manifest's STRUCTURE only, not whether its hashes
+    are genuine. A malicious peer could serve a well-formed manifest with hashes
+    of different data. Comparing manifests from two independent peers would raise
+    confidence, but would not prove authenticity if both served the same forged
+    manifest. Real authenticity would need a trusted source (e.g. a signed manifest).
+    """
     if not isinstance(m, dict):
         raise ValueError("manifest is not a JSON object")
     for key, want in (("num_chunks", NUM_CHUNKS), ("chunk_size", CHUNK_SIZE),
@@ -146,7 +155,7 @@ def prepare_storage(peer_id, fresh=False, data_dir=DATA_DIR):
 
 
 def verify_stored_chunks(manifest):
-    """Every chunk in storage must exist and match the manifest hash."""
+    """SEEDER check: every chunk must be in storage and match the manifest hash."""
     for entry in manifest["chunks"]:
         n = entry["index"]
         data = chunk_store.get_chunk(n)
@@ -155,6 +164,58 @@ def verify_stored_chunks(manifest):
         if hashlib.new(HASH_ALGO, data).hexdigest() != entry["hash"]:
             raise StartupError(f"stored chunk {n} does not match the manifest hash "
                                f"(stale chunks? restart with --fresh)")
+
+
+def load_saved_manifest(peer_id, data_dir=DATA_DIR):
+    """DOWNLOADER resume: returns (manifest, discarded_reason).
+    manifest is the validated data/<id>/manifest.json, or None if there is none.
+    A corrupt or invalid file is deleted and the reason is returned."""
+    path = os.path.join(peer_dir(peer_id, data_dir), MANIFEST_NAME)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            manifest = json.load(f)
+        validate_manifest(manifest)
+        return manifest, None
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError) as e:
+        reason = str(e)
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    return None, reason
+
+
+def check_resumed_chunks(manifest):
+    """DOWNLOADER resume: compare only the chunks CURRENTLY in storage with the
+    manifest (unlike verify_stored_chunks, missing chunks are fine).
+
+    A chunk with the wrong content is deleted with chunk_store.delete_chunk(n)
+    when Part 2 provides it; until then this raises StartupError with a clear
+    message instead of crashing. Returns (chunks_checked, removed_chunk_ids)."""
+    delete = getattr(chunk_store, "delete_chunk", None)
+    checked, removed = 0, []
+    for n in chunk_store.list_chunks():
+        data = chunk_store.get_chunk(n)
+        if data is None:
+            continue                          # vanished since it was listed
+        checked += 1
+        if hashlib.new(HASH_ALGO, data).hexdigest() == manifest["chunks"][n]["hash"]:
+            continue
+        if not callable(delete):
+            raise StartupError(
+                f"stored chunk {n} does not match the manifest, and "
+                f"chunk_store.delete_chunk() is not available yet. "
+                f"Restart with --fresh, or delete that chunk file by hand.")
+        try:
+            delete(n)
+        except Exception as e:
+            raise StartupError(f"chunk_store.delete_chunk({n}) failed: {e!r}") from e
+        if chunk_store.has_chunk(n):
+            raise StartupError(f"bad chunk {n} is still in storage after delete_chunk()")
+        removed.append(n)
+    return checked, removed
 
 
 def import_seed_file(data_dir=DATA_DIR):
@@ -202,6 +263,14 @@ def import_seed_file(data_dir=DATA_DIR):
     return count
 
 
+def is_transient_download_error(exc):
+    """Errors worth retrying: a tracker or peer that is temporarily unreachable.
+    ValueError (bad data, manifest mismatch) and other RuntimeErrors are not."""
+    if isinstance(exc, OSError):              # includes ConnectionError and timeouts
+        return True
+    return isinstance(exc, RuntimeError) and "tracker" in str(exc).lower()
+
+
 # ------------------------------------------------------------ tracker client
 class TrackerClient:
     """The existing tracker messages only: REGISTER, HEARTBEAT, GET_PEERS."""
@@ -225,7 +294,14 @@ class TrackerClient:
             header["advertise_host"] = self.advertise_host
         reply = self._request(header)
         if reply["type"] != M.REGISTER_ACK:
-            raise RuntimeError(f"tracker refused REGISTER: {reply.get('reason', reply['type'])}")
+            reason = reply.get("reason", reply["type"])
+            msg = f"tracker refused REGISTER: {reason}"
+            if reason == "bad_request":
+                hint = (f"PEER_HOST is {self.advertise_host!r}" if self.advertise_host
+                        else "PEER_HOST is not set")
+                msg += (f" ({hint}; if it is set, check it and the advertised address. "
+                        f"That is one possible cause, not a certainty)")
+            raise RuntimeError(msg)
 
     def heartbeat(self, chunks_held):
         """One-way message, no reply."""
@@ -296,6 +372,10 @@ class Peer:
         if seeded is not None:
             self._log("SEED_IMPORTED", {"chunks": seeded})
 
+        # 4b. downloader resuming an earlier run: drop bad chunks BEFORE serving anything
+        if not self.seed:
+            self._check_resume()
+
         # 5. upload server BEFORE registering: own manifest first, shared one as fallback
         try:
             self.server = upload.start_upload_server(
@@ -318,6 +398,19 @@ class Peer:
             self._download_thread = threading.Thread(
                 target=self._download_main, name="download", daemon=True)
             self._download_thread.start()
+
+    def _check_resume(self):
+        """Validate chunks left by an earlier run against the saved manifest.
+        No saved manifest, or a corrupt one (which is deleted): chunks are accepted
+        provisionally and checked again once a manifest has been fetched."""
+        manifest, discarded = load_saved_manifest(self.peer_id, self.data_dir)
+        if discarded:
+            self._log("SAVED_MANIFEST_DISCARDED", {"reason": discarded})
+        if manifest is None:
+            return
+        checked, removed = check_resumed_chunks(manifest)
+        self._log("RESUME_CHECKED", {"checked": checked, "removed": removed,
+                                     "manifest": "saved"})
 
     def _spawn(self, target, name):
         t = threading.Thread(target=target, name=name, daemon=True)
@@ -363,17 +456,24 @@ class Peer:
             self.check_tracker_once()
 
     def check_tracker_once(self):
-        """GET_PEERS; if the tracker forgot us (ERROR unknown_peer), REGISTER again."""
+        """GET_PEERS; if the tracker forgot us (ERROR unknown_peer), REGISTER again
+        and immediately send a HEARTBEAT with the real chunk count."""
         try:
             if self.tracker.is_known():
                 return True
             self._log("TRACKER_UNKNOWN_PEER")
             self.tracker.register()
             self._log("REREGISTERED")
-            return True
         except (OSError, ValueError, RuntimeError) as e:
             self._log("TRACKER_CHECK_FAILED", {"error": str(e)})
             return False
+        # REGISTER resets the tracker's chunk count (256 for seeds, 0 otherwise);
+        # correct it now instead of waiting for the next periodic heartbeat.
+        try:
+            self.tracker.heartbeat(len(chunk_store.list_chunks()))
+        except (OSError, ValueError) as e:
+            self._log("HEARTBEAT_FAILED", {"error": str(e)})
+        return True
 
     # ----------------------------------------------------------- downloader
     def _discover_manifest(self):
@@ -439,25 +539,54 @@ class Peer:
         self._log("DOWNLOAD_FAILED", {"reason": reason})
         print(f"[{self.peer_id}] download FAILED: {reason}", file=sys.stderr)
 
+    def _start_download_with_retries(self, manifest, output):
+        """Call download.start_download. Only transient errors (see
+        is_transient_download_error) are retried, with stop_event.wait() as the pause
+        so shutdown is never delayed. Downloaded chunks stay in chunk_store between
+        attempts, and download.py rebuilds its scheduler from them on every call.
+        Returns (ok, reason)."""
+        kwargs = {}
+        if "stop_event" in inspect.signature(download.start_download).parameters:
+            kwargs["stop_event"] = self.stop_event   # once Part 2 supports cancelling
+        for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+            if self.stop_event.is_set():
+                return False, "stopped before the download finished"
+            try:
+                ok = download.start_download(manifest, self.tracker_address, self.peer_id,
+                                             output_path=output, **kwargs)
+                return (True, None) if ok else (False, "start_download returned False")
+            except Exception as e:
+                will_retry = (is_transient_download_error(e)
+                              and attempt < DOWNLOAD_ATTEMPTS
+                              and not self.stop_event.is_set())
+                self._log("DOWNLOAD_ATTEMPT_FAILED", {"attempt": attempt,
+                                                      "of": DOWNLOAD_ATTEMPTS,
+                                                      "error": repr(e),
+                                                      "will_retry": will_retry})
+                if not will_retry:
+                    if is_transient_download_error(e) and attempt == DOWNLOAD_ATTEMPTS:
+                        return False, f"{attempt} attempts failed, last error: {e!r}"
+                    return False, repr(e)
+                if self.stop_event.wait(DOWNLOAD_RETRY_DELAY):
+                    return False, "stopped while waiting to retry"
+        return False, "no download attempt was made"
+
     def _download_main(self):
         try:
             manifest = self._discover_manifest()
             if manifest is None:
                 return                          # shutting down
             self._save_manifest(manifest)
+            # chunks accepted provisionally at startup are now checked against the
+            # manifest we actually got (the saved one may have been missing or corrupt)
+            checked, removed = check_resumed_chunks(manifest)
+            self._log("RESUME_CHECKED", {"checked": checked, "removed": removed,
+                                         "manifest": "fetched"})
             # file name comes from settings, never from the remote manifest
             output = os.path.join(peer_dir(self.peer_id, self.data_dir), FILE_NAME)
 
-            kwargs = {}
-            if "stop_event" in inspect.signature(download.start_download).parameters:
-                kwargs["stop_event"] = self.stop_event   # once Part 2 supports cancelling
-            ok = download.start_download(manifest, self.tracker_address, self.peer_id,
-                                         output_path=output, **kwargs)
-
-            reason = None
-            if not ok:
-                reason = "start_download returned False"
-            elif os.path.getsize(output) != FILE_SIZE:
+            ok, reason = self._start_download_with_retries(manifest, output)
+            if ok and os.path.getsize(output) != FILE_SIZE:
                 ok, reason = False, "assembled file has the wrong size"
             if ok:
                 self.download_ok = True

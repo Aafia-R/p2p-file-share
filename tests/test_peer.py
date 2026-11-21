@@ -74,6 +74,7 @@ class FakeTracker:
         self.address = self.sock.getsockname()
         self.events = []
         self.registered = False
+        self.reject_register = False          # True: answer REGISTER with ERROR bad_request
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._serve, daemon=True)
@@ -86,6 +87,10 @@ class FakeTracker:
     def of(self, kind):
         with self._lock:
             return [info for k, info in self.events if k == kind]
+
+    def kinds(self):
+        with self._lock:
+            return [k for k, _ in self.events]
 
     def close(self):
         self._stop.set()
@@ -124,8 +129,12 @@ class FakeTracker:
                     "chunks_at_register": len(chunk_store.list_chunks())}
             with self._lock:
                 self.events.append(("REGISTER", info))
-                self.registered = True
-            M.send_message(conn, {"type": M.REGISTER_ACK})
+                if not self.reject_register:
+                    self.registered = True
+            if self.reject_register:
+                M.send_message(conn, {"type": M.ERROR, "reason": "bad_request"})
+            else:
+                M.send_message(conn, {"type": M.REGISTER_ACK})
         elif kind == M.HEARTBEAT:
             with self._lock:
                 self.events.append(("HEARTBEAT", header))
@@ -162,6 +171,12 @@ class TestValidationAndStorage(unittest.TestCase):
         d = peer_mod.peer_chunk_dir("peer1", self.data)
         self.assertEqual(os.path.normcase(d), os.path.normcase(
             os.path.join(os.path.realpath(self.data), "peer1", "chunks")))
+
+    def test_unsafe_id_never_touches_filesystem(self):
+        with self.assertRaises(ValueError):
+            peer_mod.prepare_storage("../x", fresh=True, data_dir=self.data)
+        with self.assertRaises(ValueError):
+            peer_mod.Peer("../x", 0, data_dir=self.data)
 
     def test_independent_storage(self):
         peer_mod.prepare_storage("peer1", data_dir=self.data)
@@ -287,6 +302,89 @@ class TestSeedValidation(unittest.TestCase):
             peer_mod.verify_stored_chunks(manifest)
 
 
+class TestResumeCheck(unittest.TestCase):
+    """check_resumed_chunks / load_saved_manifest, without any peer running."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = self.tmp.name
+        self.chunk_dir = peer_mod.prepare_storage("dl1", data_dir=self.data)
+        self.manifest_path = os.path.join(self.data, "dl1", "manifest.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def fake_delete(self, n):
+        os.remove(os.path.join(self.chunk_dir, f"chunk_{n}.bin"))
+
+    def test_only_present_chunks_are_checked(self):
+        chunk_store.save_chunk(1, bytes(CHUNK_SIZE))
+        chunk_store.save_chunk(7, bytes(CHUNK_SIZE))
+        # a partial download is fine: the other 254 chunks are simply not there yet
+        self.assertEqual(peer_mod.check_resumed_chunks(good_manifest()), (2, []))
+
+    def test_bad_chunk_deleted_when_delete_chunk_exists(self):
+        chunk_store.save_chunk(3, b"wrong bytes")
+        chunk_store.save_chunk(4, bytes(CHUNK_SIZE))
+        with mock.patch.object(chunk_store, "delete_chunk", self.fake_delete, create=True):
+            result = peer_mod.check_resumed_chunks(good_manifest())
+        self.assertEqual(result, (2, [3]))
+        self.assertEqual(chunk_store.list_chunks(), [4])
+
+    def test_bad_chunk_without_delete_chunk_gives_clear_error(self):
+        chunk_store.save_chunk(3, b"wrong bytes")
+        with mock.patch.object(chunk_store, "delete_chunk", None, create=True):
+            with self.assertRaisesRegex(peer_mod.StartupError, "delete_chunk"):
+                peer_mod.check_resumed_chunks(good_manifest())
+
+    def test_delete_chunk_that_does_not_delete_is_reported(self):
+        chunk_store.save_chunk(3, b"wrong bytes")
+        with mock.patch.object(chunk_store, "delete_chunk", lambda n: None, create=True):
+            with self.assertRaisesRegex(peer_mod.StartupError, "still in storage"):
+                peer_mod.check_resumed_chunks(good_manifest())
+
+    def test_delete_chunk_that_raises_is_reported(self):
+        chunk_store.save_chunk(3, b"wrong bytes")
+
+        def broken(n):
+            raise PermissionError("locked")
+
+        with mock.patch.object(chunk_store, "delete_chunk", broken, create=True):
+            with self.assertRaisesRegex(peer_mod.StartupError, "delete_chunk"):
+                peer_mod.check_resumed_chunks(good_manifest())
+
+    def test_load_saved_manifest(self):
+        self.assertEqual(peer_mod.load_saved_manifest("dl1", self.data), (None, None))
+        write_manifest(self.manifest_path)
+        manifest, discarded = peer_mod.load_saved_manifest("dl1", self.data)
+        self.assertEqual(manifest, good_manifest())
+        self.assertIsNone(discarded)
+
+    def test_corrupt_saved_manifest_is_deleted(self):
+        for text in ("{oops", json.dumps({"num_chunks": 5}), ""):
+            with self.subTest(text=text):
+                with open(self.manifest_path, "w", encoding="utf-8") as f:
+                    f.write(text)
+                manifest, discarded = peer_mod.load_saved_manifest("dl1", self.data)
+                self.assertIsNone(manifest)
+                self.assertTrue(discarded)
+                self.assertFalse(os.path.exists(self.manifest_path))
+
+
+class TestTransientErrors(unittest.TestCase):
+    def test_classification(self):
+        yes = [OSError("x"), ConnectionError("x"), ConnectionRefusedError(),
+               socket.timeout("x"), RuntimeError("tracker refused GET_PEERS: unknown_peer")]
+        no = [ValueError("manifest mismatch"), RuntimeError("peer refused HAVE: x"),
+              KeyError("x"), TypeError("x")]
+        for exc in yes:
+            with self.subTest(exc=repr(exc)):
+                self.assertTrue(peer_mod.is_transient_download_error(exc))
+        for exc in no:
+            with self.subTest(exc=repr(exc)):
+                self.assertFalse(peer_mod.is_transient_download_error(exc))
+
+
 class TestPeerWithFakeTracker(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -336,6 +434,13 @@ class TestPeerWithFakeTracker(unittest.TestCase):
         p.start()
         self.assertEqual(self.tracker.of("REGISTER")[0]["header"]["advertise_host"], "127.0.0.1")
 
+    def test_register_bad_request_hint(self):
+        self.tracker.reject_register = True
+        p = self.make_peer(advertise_host="127.0.0.1")
+        with self.assertRaisesRegex(peer_mod.StartupError, "PEER_HOST"):
+            p.start()
+        self.assertEqual(len(self.tracker.of("REGISTER")), 1)        # refusal is not retried
+
     def test_heartbeat_reports_real_chunk_count(self):
         with mock.patch.object(peer_mod, "HEARTBEAT_INTERVAL", 0.2):
             p = self.make_peer()
@@ -359,6 +464,19 @@ class TestPeerWithFakeTracker(unittest.TestCase):
         self.tracker.forget()
         self.assertTrue(p.check_tracker_once())
         self.assertEqual(len(self.tracker.of("REGISTER")), 2)
+
+    def test_reregistration_sends_immediate_heartbeat(self):
+        with mock.patch.object(peer_mod, "HEARTBEAT_INTERVAL", 1000):   # no periodic heartbeats
+            p = self.make_peer()
+            p.start()
+            self.assertEqual(self.tracker.of("HEARTBEAT"), [])
+            self.tracker.forget()
+            self.assertTrue(p.check_tracker_once())
+            self.assertTrue(wait_for(lambda: len(self.tracker.of("HEARTBEAT")) == 1))
+        self.assertEqual(self.tracker.of("HEARTBEAT")[0]["chunks_held"], NUM_CHUNKS)
+        kinds = self.tracker.kinds()
+        last_register = len(kinds) - 1 - kinds[::-1].index("REGISTER")
+        self.assertLess(last_register, kinds.index("HEARTBEAT"))     # heartbeat came after
 
     def test_startup_failure_never_registers(self):
         empty = tempfile.mkdtemp()
@@ -397,6 +515,68 @@ class TestPeerWithFakeTracker(unittest.TestCase):
         write_manifest(os.path.join(self.data, p.peer_id, "manifest.json"), own)
         self.assertEqual(get_manifest()["file_name"], "peer-specific")               # own copy first
 
+    # ---- resuming downloader -------------------------------------------------
+    def prepare_resume(self, pid, manifest_text=None):
+        """Pretend an earlier run left chunk 3 (wrong content), chunk 4 (good) and a manifest."""
+        peer_mod.prepare_storage(pid, data_dir=self.data)
+        chunk_store.save_chunk(3, b"wrong bytes")
+        chunk_store.save_chunk(4, bytes(CHUNK_SIZE))
+        path = os.path.join(self.data, pid, "manifest.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(manifest_text if manifest_text is not None else json.dumps(good_manifest()))
+        return path
+
+    def upload_start_spy(self, seen):
+        real = peer_mod.upload.start_upload_server
+
+        def spy(*args, **kwargs):
+            seen["chunks"] = chunk_store.list_chunks()
+            return real(*args, **kwargs)
+
+        return spy
+
+    def test_resume_deletes_bad_chunk_before_upload_starts(self):
+        pid = "resume_del"
+        self.prepare_resume(pid)
+        chunk_dir = peer_mod.peer_chunk_dir(pid, self.data)
+
+        def fake_delete(n):
+            os.remove(os.path.join(chunk_dir, f"chunk_{n}.bin"))
+
+        seen = {}
+        p = self.make_peer(peer_id=pid, seed=False, fresh=False)
+        with mock.patch.object(chunk_store, "delete_chunk", fake_delete, create=True), \
+             mock.patch.object(peer_mod.upload, "start_upload_server",
+                               self.upload_start_spy(seen)):
+            p.start()
+        self.assertEqual(seen["chunks"], [4])                        # bad chunk gone BEFORE serving
+        self.assertEqual(self.tracker.of("REGISTER")[0]["chunks_at_register"], 1)
+
+    def test_resume_without_delete_chunk_fails_before_upload(self):
+        pid = "resume_nodel"
+        self.prepare_resume(pid)
+        seen = {}
+        p = self.make_peer(peer_id=pid, seed=False, fresh=False)
+        with mock.patch.object(chunk_store, "delete_chunk", None, create=True), \
+             mock.patch.object(peer_mod.upload, "start_upload_server",
+                               self.upload_start_spy(seen)):
+            with self.assertRaisesRegex(peer_mod.StartupError, "delete_chunk"):
+                p.start()
+        self.assertEqual(seen, {})                                   # upload server never started
+        self.assertIsNone(p.server)
+        self.assertEqual(self.tracker.of("REGISTER"), [])
+
+    def test_corrupt_saved_manifest_is_discarded_and_chunks_kept(self):
+        variants = {"not json": "{oops", "wrong structure": json.dumps({"num_chunks": 5})}
+        for name, text in variants.items():
+            with self.subTest(case=name):
+                pid = "resume_" + name.replace(" ", "_")
+                path = self.prepare_resume(pid, manifest_text=text)
+                p = self.make_peer(peer_id=pid, seed=False, fresh=False)
+                p.start()                                            # must not fail
+                self.assertFalse(os.path.exists(path))               # corrupt manifest deleted
+                self.assertEqual(chunk_store.list_chunks(), [3, 4])  # chunks accepted provisionally
+
 
 class TestDownloaderGlue(unittest.TestCase):
     """Discovery, manifest saving and download hand-off, without a tracker."""
@@ -406,6 +586,7 @@ class TestDownloaderGlue(unittest.TestCase):
         self.data = os.path.join(self.tmp.name, "data")
         self.logs = os.path.join(self.tmp.name, "logs")
         os.makedirs(self.data)
+        peer_mod.prepare_storage("dl1", data_dir=self.data)
         self.peer = peer_mod.Peer("dl1", 0, tracker_address=("127.0.0.1", 1),
                                   data_dir=self.data, log_dir=self.logs)
         logger.init_logger("dl1", self.logs)
@@ -454,7 +635,8 @@ class TestDownloaderGlue(unittest.TestCase):
 
     def run_download_main(self, fake):
         with mock.patch.object(peer_mod.Peer, "_discover_manifest", return_value=good_manifest()), \
-             mock.patch.object(peer_mod.download, "start_download", fake):
+             mock.patch.object(peer_mod.download, "start_download", fake), \
+             mock.patch.object(peer_mod, "DOWNLOAD_RETRY_DELAY", 0.01):
             self.peer._download_main()
 
     def test_stop_event_passed_when_supported(self):
@@ -484,13 +666,80 @@ class TestDownloaderGlue(unittest.TestCase):
         self.assertEqual(len(failed), 1)
         self.assertIn("start_download returned False", failed[0])
 
-    def test_exception_in_download_is_logged(self):
-        def boom(*a, **k):
-            raise RuntimeError("tracker exploded")
+    def test_transient_error_is_retried_then_succeeds(self):
+        chunk_store.save_chunk(5, bytes(CHUNK_SIZE))                 # a valid chunk from "earlier"
+        calls = []
 
-        self.run_download_main(boom)
+        def flaky(manifest, tracker_address, peer_id, output_path=None):
+            calls.append(1)
+            if len(calls) < 3:
+                raise ConnectionError("tracker unreachable")
+            with open(output_path, "wb") as f:
+                f.truncate(FILE_SIZE)
+            return True
+
+        self.run_download_main(flaky)
+        self.assertEqual(len(calls), 3)
+        self.assertIs(self.peer.download_ok, True)
+        attempts = self.events("DOWNLOAD_ATTEMPT_FAILED")
+        self.assertEqual(len(attempts), 2)
+        self.assertIn('"attempt": 1', attempts[0])
+        self.assertIn('"will_retry": true', attempts[0])
+        self.assertEqual(self.events("DOWNLOAD_FAILED"), [])
+        self.assertIn(5, chunk_store.list_chunks())                  # chunks survive between attempts
+
+    def test_retries_stop_after_all_attempts(self):
+        calls = []
+
+        def down(manifest, tracker_address, peer_id, output_path=None):
+            calls.append(1)
+            raise OSError("peer unreachable")
+
+        self.run_download_main(down)
+        self.assertEqual(len(calls), peer_mod.DOWNLOAD_ATTEMPTS)
+        attempts = self.events("DOWNLOAD_ATTEMPT_FAILED")
+        self.assertEqual(len(attempts), peer_mod.DOWNLOAD_ATTEMPTS)
+        self.assertIn('"will_retry": false', attempts[-1])
+        self.assertEqual(len(self.events("DOWNLOAD_FAILED")), 1)     # logged once, at the end
+
+    def check_not_retried(self, exc):
+        calls = []
+
+        def down(manifest, tracker_address, peer_id, output_path=None):
+            calls.append(1)
+            raise exc
+
+        self.run_download_main(down)
+        self.assertEqual(len(calls), 1)
+        failed = self.events("DOWNLOAD_FAILED")
+        self.assertEqual(len(failed), 1)
+        return failed[0]
+
+    def test_value_error_is_not_retried(self):
+        self.assertIn("boom", self.check_not_retried(ValueError("boom")))
+
+    def test_non_tracker_runtime_error_is_not_retried(self):
+        self.check_not_retried(RuntimeError("peer refused HAVE: x"))
+
+    def test_no_retry_once_stop_requested(self):
+        calls = []
+
+        def down(manifest, tracker_address, peer_id, output_path=None):
+            calls.append(1)
+            self.peer.stop_event.set()
+            raise OSError("down")
+
+        self.run_download_main(down)
+        self.assertEqual(len(calls), 1)
+
+    def test_resumed_chunks_rechecked_after_manifest_fetch(self):
+        chunk_store.save_chunk(3, b"wrong bytes")
+        called = []
+        with mock.patch.object(chunk_store, "delete_chunk", None, create=True):
+            self.run_download_main(lambda *a, **k: called.append(1) or False)
+        self.assertEqual(called, [])                                 # never started downloading
         self.assertIs(self.peer.download_ok, False)
-        self.assertIn("tracker exploded", self.events("DOWNLOAD_FAILED")[0])
+        self.assertIn("delete_chunk", self.events("DOWNLOAD_FAILED")[0])
 
 
 if __name__ == "__main__":

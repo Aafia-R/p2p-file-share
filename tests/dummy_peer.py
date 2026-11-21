@@ -9,6 +9,7 @@ from common.settings import (
     PEER_TIMEOUT,
     HEARTBEAT_INTERVAL,
     REQUEST_TIMEOUT,
+    ALLOW_PUBLIC_ADVERTISE,
 )
 
 from common.messages import (
@@ -63,15 +64,20 @@ def request(message, expect_response=True):
         return None
 
 
-def register(peer_id, port, is_seed):
-    """Register a peer with the tracker."""
+def register(peer_id, port, is_seed, advertise_host=None):
+    """Register a peer, optionally providing its reachable IP address."""
 
-    return request({
+    message = {
         "type": REGISTER,
         "peer_id": peer_id,
         "port": port,
         "is_seed": is_seed,
-    })
+    }
+
+    if advertise_host is not None:
+        message["advertise_host"] = advertise_host
+
+    return request(message)
 
 
 def heartbeat(peer_id, chunks_held):
@@ -145,7 +151,60 @@ def main():
     )
 
     # --------------------------------------------------
-    # 4. Peer discovery.
+    # 4. Advertised IP address validation.
+    # --------------------------------------------------
+
+    # A valid private IP should be accepted.
+    response = register(
+        "test_advertised",
+        9104,
+        False,
+        "192.168.1.50",
+    )
+
+    check(
+        "valid advertised private IP gets REGISTER_ACK",
+        response is not None and response.get("type") == REGISTER_ACK,
+    )
+
+    # An invalid IP string should be rejected.
+    response = register(
+        "test_bad_ip",
+        9105,
+        False,
+        "not-an-ip",
+    )
+
+    check(
+        "invalid advertised IP gets ERROR bad_request",
+        response is not None
+        and response.get("type") == ERROR
+        and response.get("reason") == "bad_request",
+    )
+
+    # Public IP behavior depends on the configuration setting.
+    response = register(
+        "test_public_ip",
+        9106,
+        False,
+        "8.8.8.8",
+    )
+
+    if ALLOW_PUBLIC_ADVERTISE:
+        check(
+            "public advertised IP is accepted when enabled",
+            response is not None and response.get("type") == REGISTER_ACK,
+        )
+    else:
+        check(
+            "public advertised IP is rejected when disabled",
+            response is not None
+            and response.get("type") == ERROR
+            and response.get("reason") == "bad_request",
+        )
+
+    # --------------------------------------------------
+    # 5. Peer discovery.
     # --------------------------------------------------
 
     response = get_peers("test_a")
@@ -170,7 +229,7 @@ def main():
     )
 
     # --------------------------------------------------
-    # 5. Seeder information and host information.
+    # 6. Seeder information and host information.
     # --------------------------------------------------
 
     seeder = find_peer(peer_list, "test_b")
@@ -188,8 +247,17 @@ def main():
         and bool(seeder["host"]),
     )
 
+    # Verify that the tracker stored the advertised address.
+    advertised_peer = find_peer(peer_list, "test_advertised")
+
+    check(
+        "tracker stores the advertised IP",
+        advertised_peer is not None
+        and advertised_peer["host"] == "192.168.1.50",
+    )
+
     # --------------------------------------------------
-    # 6. Heartbeat updates chunks_held.
+    # 7. Heartbeat updates chunks_held.
     # --------------------------------------------------
 
     heartbeat("test_a", 10)
@@ -215,7 +283,7 @@ def main():
     )
 
     # --------------------------------------------------
-    # 7. Unknown peer.
+    # 8. Unknown peer.
     # --------------------------------------------------
 
     response = get_peers("unknown_peer")
@@ -228,7 +296,7 @@ def main():
     )
 
     # --------------------------------------------------
-    # 8. Register a peer that will become silent.
+    # 9. Register a peer that will become silent.
     # --------------------------------------------------
 
     response = register("test_silent", 9103, False)
@@ -239,8 +307,8 @@ def main():
     )
 
     # --------------------------------------------------
-    # 9. Keep test_a and test_b alive while test_silent
-    #    stops sending heartbeats.
+    # 10. Keep test_a and test_b alive while test_silent
+    #     stops sending heartbeats.
     # --------------------------------------------------
 
     print(
@@ -263,7 +331,7 @@ def main():
         )
 
     # --------------------------------------------------
-    # 10. Dead peer should be excluded from discovery.
+    # 11. Dead peer should be excluded from discovery.
     # --------------------------------------------------
 
     response = get_peers("test_a")
@@ -285,7 +353,7 @@ def main():
     )
 
     # --------------------------------------------------
-    # 11. A dead peer comes back alive when it sends
+    # 12. A dead peer comes back alive when it sends
     #     a heartbeat.
     # --------------------------------------------------
 

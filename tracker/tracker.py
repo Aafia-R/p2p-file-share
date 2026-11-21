@@ -1,4 +1,4 @@
-
+import ipaddress
 import socket
 import threading
 import time
@@ -10,6 +10,7 @@ from common.settings import (
     TRACKER_PORT,
     PEER_TIMEOUT,
     NUM_CHUNKS,
+    ALLOW_PUBLIC_ADVERTISE,
     REQUEST_TIMEOUT,
 )
 
@@ -40,6 +41,7 @@ peers = {}
 peers_lock = threading.Lock()
 
 
+
 def handle_register(conn, header):
     """Register a peer or update an existing registration."""
 
@@ -59,8 +61,34 @@ def handle_register(conn, header):
         send_message(conn, {"type": ERROR, "reason": "bad_request"})
         return
 
-    # Obtain the peer's IP address from its TCP connection.
-    host = conn.getpeername()[0]
+    # Choose the address that other peers will use.
+    advertised = header.get("advertise_host")
+
+    if advertised is None:
+        # Backward compatibility: use the TCP connection's source IP.
+        host = conn.getpeername()[0]
+
+    else:
+        try:
+            if not isinstance(advertised, str):
+                raise ValueError
+
+            ip = ipaddress.ip_address(advertised)
+
+            if ip.is_unspecified or ip.is_multicast or ip.is_link_local:
+                raise ValueError
+
+            if not ALLOW_PUBLIC_ADVERTISE and not (
+                ip.is_private or ip.is_loopback
+            ):
+                raise ValueError
+
+        except ValueError:
+            send_message(conn, {"type": ERROR, "reason": "bad_request"})
+            return
+
+        host = str(ip)
+
     now = time.time()
 
     with peers_lock:

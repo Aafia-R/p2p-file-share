@@ -38,3 +38,7 @@ MAX_RETRIES = 3
 # --- Experiments ---
 NETEM_DELAY_MS = [50, 100]
 NETEM_LOSS_PERCENT = [1, 5]
+
+# Allow peers to advertise public IP addresses.
+# False = only private/loopback addresses are accepted.
+ALLOW_PUBLIC_ADVERTISE = False

@@ -1186,3 +1186,32 @@ It uses the following peer fields:
 The dashboard currently monitors peer registration and availability. Download progress, transfer speeds, and exact chunk availability positions are not yet displayed because the current tracker status API does not provide those details.
 
 The dashboard uses plain HTML, CSS, and JavaScript. Its visual styling can be improved independently without changing the tracker API.
+
+---
+
+
+### Peer Advertised IP Address
+
+When peers run inside Docker containers, the tracker may see the container's Docker bridge or gateway address instead of the laptop's LAN IP address. This can prevent peers running on different laptops from connecting to each other.
+
+To address this, the REGISTER message supports an optional `advertise_host` field:
+
+- `peer_id`: Unique peer identifier.
+- `port`: Peer listening port.
+- `is_seed`: Whether the peer initially provides the complete file.
+- `advertise_host`: Optional IPv4 or IPv6 address that other peers should use to reach this peer.
+
+If `advertise_host` is not provided, the tracker maintains backward compatibility by using the peer's TCP connection source IP address.
+
+**Address validation:**
+
+The tracker validates advertised addresses using Python's `ipaddress` module.
+
+- Invalid addresses are rejected with `ERROR bad_request`.
+- Unspecified, multicast, and link-local addresses are rejected.
+- By default, public addresses are rejected.
+- The `ALLOW_PUBLIC_ADVERTISE` setting in `common/settings.py` controls whether public addresses are accepted. Its default value is `False`.
+
+For multi-laptop Docker deployment, each peer should advertise its host laptop's LAN IP address rather than its internal Docker container IP. The peer reads this address from the `PEER_HOST` environment variable.
+
+**Security limitation:** IP validation checks the format and address category, but it does not verify that a peer actually owns or can be reached at the advertised address. A malicious or incorrectly configured peer could advertise another address. This design is intended for a controlled, trusted LAN demonstration and does not provide peer authentication.

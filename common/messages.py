@@ -14,12 +14,17 @@
 # PEER <-> TRACKER
 # ------------------------------------------------------------
 #
-# REGISTER      {peer_id, port, is_seed}
-#               -> REGISTER_ACK {}
+# REGISTER:
+#   Required fields:
+#       peer_id: string
+#       port: integer
+#       is_seed: boolean
 #
-#               The tracker obtains the peer's host (IP address)
-#               from conn.getpeername()[0].
-#               Peers never send their own host.
+#   Optional fields:
+#       advertise_host: string (IPv4 or IPv6 address)
+#
+#   The tracker uses advertise_host when provided and valid.
+#   Otherwise, it uses the connection's source IP address.
 #
 # HEARTBEAT     {peer_id, chunks_held}
 #               -> No reply (one-way message).

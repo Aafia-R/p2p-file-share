@@ -1,0 +1,252 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>P2P File Sharing Dashboard</title>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 30px;
+            background: #f4f6f8;
+            color: #222;
+        }
+
+        h1 {
+            margin-bottom: 5px;
+        }
+
+        .subtitle {
+            color: #666;
+        }
+
+        .summary {
+            display: flex;
+            gap: 20px;
+            margin: 25px 0;
+        }
+
+        .card {
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            flex: 1;
+            box-shadow: 0 1px 4px #ddd;
+        }
+
+        .card h2 {
+            margin: 0;
+            font-size: 28px;
+        }
+
+        .card p {
+            margin-bottom: 0;
+            color: #666;
+        }
+
+        .status {
+            font-weight: bold;
+        }
+
+        .alive {
+            color: green;
+        }
+
+        .dead {
+            color: red;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            background: white;
+            margin-top: 15px;
+        }
+
+        th, td {
+            padding: 12px;
+            text-align: left;
+            border-bottom: 1px solid #ddd;
+        }
+
+        th {
+            background: #e9edf1;
+        }
+
+        #connection-status {
+            margin-top: 15px;
+            color: #666;
+        }
+
+        .error {
+            color: red !important;
+        }
+    </style>
+</head>
+
+<body>
+
+    <h1>P2P File Sharing Dashboard</h1>
+    <p class="subtitle">Live monitoring of tracker and connected peers</p>
+
+    <!-- Summary cards -->
+    <div class="summary">
+
+        <div class="card">
+            <h2 id="total-peers">0</h2>
+            <p>Total Peers</p>
+        </div>
+
+        <div class="card">
+            <h2 id="alive-peers">0</h2>
+            <p>Active Peers</p>
+        </div>
+
+        <div class="card">
+            <h2 id="dead-peers">0</h2>
+            <p>Dead Peers</p>
+        </div>
+
+    </div>
+
+    <!-- Peer information -->
+    <h2>Connected Peers</h2>
+
+    <table>
+        <thead>
+            <tr>
+                <th>Peer ID</th>
+                <th>Host</th>
+                <th>Port</th>
+                <th>Type</th>
+                <th>Chunks Held</th>
+                <th>Status</th>
+            </tr>
+        </thead>
+
+        <tbody id="peer-table">
+            <tr>
+                <td colspan="6">Waiting for tracker data...</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <p id="connection-status">Connecting to tracker...</p>
+    <p id="last-updated"></p>
+
+    <script>
+        // Tracker address can be supplied through the page URL.
+        // Example: index.html?tracker=192.168.1.20
+
+        const params = new URLSearchParams(location.search);
+        const TRACKER = params.get("tracker") || "127.0.0.1";
+
+        const STATUS_URL = `http://${TRACKER}:9001/status`;
+        const REFRESH_INTERVAL = 1000;
+
+        async function updateDashboard() {
+            const connectionStatus =
+                document.getElementById("connection-status");
+
+            const table = document.getElementById("peer-table");
+
+            try {
+                const response = await fetch(STATUS_URL, {
+                    signal: AbortSignal.timeout(2000)
+                });
+
+                if (!response.ok) {
+                    throw new Error(
+                        `Tracker returned HTTP ${response.status}`
+                    );
+                }
+
+                const data = await response.json();
+                const peers = data.peers || [];
+
+                // Restore table visibility after a successful fetch.
+                table.style.opacity = "1";
+
+                const alivePeers = peers.filter(peer => peer.alive);
+                const deadPeers = peers.filter(peer => !peer.alive);
+
+                // Update summary cards.
+                document.getElementById("total-peers").textContent =
+                    peers.length;
+
+                document.getElementById("alive-peers").textContent =
+                    alivePeers.length;
+
+                document.getElementById("dead-peers").textContent =
+                    deadPeers.length;
+
+                // Update peer table.
+                table.innerHTML = "";
+
+                if (peers.length === 0) {
+                    table.innerHTML = `
+                        <tr>
+                            <td colspan="6">No peers registered.</td>
+                        </tr>
+                    `;
+                } else {
+                    peers.forEach(peer => {
+                        const row = document.createElement("tr");
+
+                        const values = [
+                            peer.peer_id,
+                            peer.host,
+                            peer.port,
+                            peer.is_seed ? "Seeder" : "Downloader",
+                            peer.chunks_held
+                        ];
+
+                        values.forEach(value => {
+                            const cell = document.createElement("td");
+                            cell.textContent = value ?? "";
+                            row.appendChild(cell);
+                        });
+
+                        const statusCell = document.createElement("td");
+
+                        statusCell.textContent =
+                            peer.alive ? "Alive" : "Dead";
+
+                        statusCell.className =
+                            peer.alive ? "status alive" : "status dead";
+
+                        row.appendChild(statusCell);
+                        table.appendChild(row);
+                    });
+                }
+
+                connectionStatus.textContent =
+                    "Connected to tracker";
+
+                connectionStatus.className = "";
+
+                document.getElementById("last-updated").textContent =
+                    "Last updated: " + new Date().toLocaleTimeString();
+
+            } catch (error) {
+                connectionStatus.textContent =
+                    "Tracker connection failed: " + error.message;
+
+                connectionStatus.className = "error";
+
+                // Fade old data so it is not mistaken for live information.
+                table.style.opacity = "0.4";
+            }
+        }
+
+        // Fetch peer information immediately.
+        updateDashboard();
+
+        // Refresh every second.
+        setInterval(updateDashboard, REFRESH_INTERVAL);
+    </script>
+
+</body>
+</html>

@@ -4,7 +4,7 @@
 import os
 
 # --- Network ---
-TRACKER_HOST = os.environ.get("TRACKER_HOST", "localhost")
+TRACKER_HOST = os.environ.get("TRACKER_HOST", "127.0.0.1")
 TRACKER_PORT = int(os.environ.get("TRACKER_PORT", 9000))
 
 PEER_PORTS = [9101, 9102]

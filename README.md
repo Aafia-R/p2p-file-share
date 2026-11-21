@@ -1,11 +1,8 @@
-
 # Peer-to-Peer File Sharing System
 
 A Python-based peer-to-peer file sharing system developed as a Computer Networks course project.
 
 The system uses a central tracker for peer discovery while peers exchange file chunks directly with one another. Files are divided into chunks, verified using SHA-256 hashes, and downloaded from multiple peers.
-
----
 
 ## 1. Project Overview
 
@@ -28,11 +25,9 @@ The system contains:
 1. **Tracker:** Maintains information about active peers and helps peers discover one another.
 2. **Seeder:** Initially possesses the complete file and makes its chunks available.
 3. **Downloaders:** Obtain chunks from available peers and reconstruct the original file.
-4. **Dashboard:** Displays active peers, download progress, and chunk availability.
+4. **Dashboard:** Intended to display active peers, download progress, and chunk availability.
 
 The tracker coordinates peer discovery, but file data is transferred directly between peers.
-
----
 
 ## 2. Project Structure
 
@@ -104,8 +99,6 @@ The `data/`, `logs/`, and `captures/` directories contain generated or runtime f
 
 Empty directories that need to be tracked should contain a `.gitkeep` file.
 
----
-
 ## 3. Shared Project Configuration
 
 All common configuration values are maintained in:
@@ -117,8 +110,8 @@ This prevents different project components from using inconsistent values.
 ### Network Configuration
 
 | Setting | Value | Purpose |
-|---|---:|---|
-| TRACKER_HOST | localhost by default | Tracker address |
+|---|---|---|
+| TRACKER_HOST | `localhost` by default | Tracker address used by peers |
 | TRACKER_PORT | 9000 | Tracker listening port |
 | PEER_PORTS | 9101, 9102 | Peer ports on each laptop |
 
@@ -128,13 +121,15 @@ This prevents different project components from using inconsistent values.
 TRACKER_HOST = os.environ.get("TRACKER_HOST", "localhost")
 ```
 
+The tracker server binds to `0.0.0.0` so it can accept connections through its available IPv4 network interfaces. Peers must connect using the tracker's actual reachable IP address, not `0.0.0.0`.
+
 `localhost` refers to the current machine or network namespace. When using multiple laptops or Docker containers, the tracker address must be configured appropriately.
 
 ### File and Chunk Configuration
 
 | Setting | Value | Purpose |
 |---|---:|---|
-| FILE_NAME | testfile.bin | Test file name |
+| FILE_NAME | `testfile.bin` | Test file name |
 | FILE_SIZE | 64 MiB | Original file size |
 | CHUNK_SIZE | 256 KiB | Size of each chunk |
 | NUM_CHUNKS | 256 | Total number of chunks |
@@ -146,7 +141,7 @@ The file is divided into 256 chunks:
 NUM_CHUNKS = FILE_SIZE // CHUNK_SIZE
 ```
 
-Each chunk receives its own SHA-256 hash.
+Each chunk receives its own SHA-256 hash. The complete file also has an overall SHA-256 hash.
 
 ### Swarm Configuration
 
@@ -161,13 +156,13 @@ Each chunk receives its own SHA-256 hash.
 | Setting | Value | Purpose |
 |---|---:|---|
 | HEARTBEAT_INTERVAL | 5 seconds | Peer heartbeat frequency |
-| MISSED_HEARTBEATS | 3 | Missed heartbeats before removal |
+| MISSED_HEARTBEATS | 3 | Missed heartbeat intervals before removal |
 | PEER_TIMEOUT | 15 seconds | Peer removal timeout |
-| REQUEST_TIMEOUT | 3 seconds | Chunk request timeout |
+| REQUEST_TIMEOUT | 3 seconds | Socket/request timeout |
 | HAVE_REFRESH_INTERVAL | 2 seconds | Chunk availability refresh |
 | MAX_PENDING_PER_PEER | 2 | Maximum waiting requests per peer |
 
-A peer is considered inactive after three missed heartbeats.
+A peer is considered inactive after its heartbeat timeout expires.
 
 ### Transfer Configuration
 
@@ -189,9 +184,7 @@ The downloader should try another peer when possible. If all attempts fail, the 
 | NETEM_DELAY_MS | 50 ms, 100 ms |
 | NETEM_LOSS_PERCENT | 1%, 5% |
 
-These values are experiment configurations. Network conditions are applied separately through the network emulation scripts.
-
----
+These values are experiment configurations. Network conditions are applied separately through network emulation scripts.
 
 ## 4. Communication Protocol
 
@@ -201,6 +194,7 @@ All components use the shared communication functions in:
 
 ```python
 send_message(sock, header, data=b"")
+
 receive_message(sock)
 ```
 
@@ -217,16 +211,16 @@ receive_message(sock)
 Each message consists of:
 
 1. A 4-byte unsigned integer containing the JSON header length.
-2. A JSON header.
+2. A UTF-8 JSON header.
 3. An optional binary payload.
 
 The 4-byte prefix uses network byte order (big-endian).
 
 The JSON header contains a `data_length` field specifying the size of the binary payload.
 
-The sender calculates `data_length` automatically.
+The sender calculates and adds `data_length` automatically.
 
-Control messages have an empty payload (`b""`).
+Control messages normally have an empty payload (`b""`).
 
 ### Message Size Limits
 
@@ -246,23 +240,23 @@ This allows a limited payload size while keeping normal chunk transfers within t
 
 ### Message Types
 
-#### Peer <-> Tracker
+#### Peer ↔ Tracker
 
 | Message | Purpose |
 |---|---|
 | REGISTER | Peer registers with tracker |
 | REGISTER_ACK | Tracker acknowledges registration |
 | HEARTBEAT | Peer reports that it is alive |
-| GET_PEERS | Peer requests available peers |
-| PEER_LIST | Tracker returns available peers |
+| GET_PEERS | Peer requests the peer list |
+| PEER_LIST | Tracker returns the peer list |
 
-#### Peer <-> Peer
+#### Peer ↔ Peer
 
 | Message | Purpose |
 |---|---|
-| HAVE | Peer advertises available chunks |
+| HAVE | Downloader asks which chunks a peer has; peer replies with chunk IDs |
 | GET_MANIFEST | Peer requests the file manifest |
-| MANIFEST | Seeder or peer returns the manifest |
+| MANIFEST | Peer returns the manifest |
 | REQUEST_CHUNK | Peer requests a particular chunk |
 | CHUNK | Peer sends the requested chunk |
 
@@ -272,22 +266,210 @@ This allows a limited payload size while keeping normal chunk transfers within t
 |---|---|
 | ERROR | Communicates an error condition |
 
-### Important Header Fields
+### Agreed Message Contract
 
-| Message | Fields |
+The following definitions are the shared protocol contract. All three project parts must implement these exact fields and behaviours.
+
+#### Peer ↔ Tracker
+
+**1. REGISTER**
+
+Request:
+
+```json
+{
+  "type": "REGISTER",
+  "peer_id": "peer_1",
+  "port": 9101,
+  "is_seed": true
+}
+```
+
+Response:
+
+```json
+{
+  "type": "REGISTER_ACK"
+}
+```
+
+Fields:
+
+- `peer_id`: Unique identifier of the peer.
+- `port`: Port on which the peer accepts incoming connections.
+- `is_seed`: Whether the peer initially possesses the complete file.
+
+The peer does not send its own host address. The tracker obtains the connecting peer's IP address directly from the TCP connection:
+
+```python
+host = conn.getpeername()[0]
+```
+
+**2. HEARTBEAT**
+
+Request:
+
+```json
+{
+  "type": "HEARTBEAT",
+  "peer_id": "peer_1",
+  "chunks_held": 10
+}
+```
+
+This is a one-way message. The tracker does not send a response.
+
+`chunks_held` represents the number of chunks currently held by the peer, not a list of chunk IDs.
+
+**3. GET_PEERS**
+
+Request:
+
+```json
+{
+  "type": "GET_PEERS",
+  "peer_id": "peer_1"
+}
+```
+
+Response:
+
+```json
+{
+  "type": "PEER_LIST",
+  "peers": [
+    {
+      "peer_id": "peer_2",
+      "host": "192.168.1.20",
+      "port": 9102,
+      "chunks_held": 256
+    }
+  ]
+}
+```
+
+The tracker returns registered peers except the requesting peer.
+
+The peer records contain:
+
+- `peer_id`
+- `host`
+- `port`
+- `chunks_held`
+
+A peer that is not registered receives an `ERROR` response with reason `unknown_peer`.
+
+#### Peer ↔ Peer
+
+**4. GET_MANIFEST**
+
+Request:
+
+```json
+{
+  "type": "GET_MANIFEST"
+}
+```
+
+No additional header fields are required.
+
+**5. MANIFEST**
+
+Response header:
+
+```json
+{
+  "type": "MANIFEST"
+}
+```
+
+The actual manifest is serialized as JSON and sent in the binary `data` payload, not as a `manifest` header field.
+
+**6. HAVE**
+
+Request:
+
+```json
+{
+  "type": "HAVE"
+}
+```
+
+The request contains no additional header fields.
+
+Response:
+
+```json
+{
+  "type": "HAVE",
+  "chunks": [0, 1, 5, 8]
+}
+```
+
+The `chunks` field contains the IDs of chunks currently held by that peer.
+
+The downloader polls each peer every 2 seconds using this request. There are no unsolicited chunk-availability announcements.
+
+**7. REQUEST_CHUNK**
+
+Request:
+
+```json
+{
+  "type": "REQUEST_CHUNK",
+  "chunk_id": 5
+}
+```
+
+Only `chunk_id` is required. There is no `request_id` field in this protocol.
+
+**8. CHUNK**
+
+Response header:
+
+```json
+{
+  "type": "CHUNK",
+  "chunk_id": 5
+}
+```
+
+The requested chunk bytes are sent in the binary `data` payload.
+
+The CHUNK response does not contain a hash. The downloader verifies the received bytes using the expected hash from the manifest.
+
+If the requested chunk is unavailable, the peer responds with an `ERROR` message using reason `not_found`.
+
+#### General Error Message
+
+**9. ERROR**
+
+Example:
+
+```json
+{
+  "type": "ERROR",
+  "reason": "bad_request"
+}
+```
+
+Standardized error reasons:
+
+| Reason | Meaning |
 |---|---|
-| REGISTER | peer_id, host, port |
-| HEARTBEAT | peer_id, chunks_count |
-| GET_PEERS | peer_id |
-| PEER_LIST | peers |
-| HAVE | peer_id, chunks |
-| GET_MANIFEST | peer_id |
-| MANIFEST | manifest |
-| REQUEST_CHUNK | request_id, chunk_id |
-| CHUNK | request_id, chunk_id, data_length |
-| ERROR | request_id, code, message |
+| `not_found` | Requested chunk or manifest is not held |
+| `bad_request` | Required fields are missing or invalid |
+| `unknown_peer` | Tracker does not know the supplied peer ID |
 
-The binary chunk data is sent after the JSON header, not embedded inside JSON.
+`unknown_peer` applies to `GET_PEERS`, not `HEARTBEAT`, because HEARTBEAT does not receive a response.
+
+Any request that expects a response may receive an `ERROR` instead of its normal response.
+
+### Connection Behaviour
+
+Each TCP connection carries one request and, where defined, one response, then closes.
+
+HEARTBEAT is one-way and closes after the message is processed.
 
 ### TCP Receiving Behaviour
 
@@ -312,6 +494,8 @@ The sender also validates that the payload is bytes-like.
 
 The original header dictionary is copied before adding `data_length`, so the caller's dictionary is not modified.
 
+The message framing module validates general message structure. Individual handlers are responsible for validating message-specific fields.
+
 ### Error Handling Contract for Teammates
 
 Peer communication can fail in different ways:
@@ -325,8 +509,6 @@ Peer communication can fail in different ways:
 `socket.timeout` is different from `ConnectionError`. Download and upload components must catch both exceptions where appropriate.
 
 A malformed message should not crash the overall peer process. It should be rejected and handled as a peer communication failure.
-
----
 
 ## 5. Part Responsibilities
 
@@ -361,9 +543,13 @@ Shared interface contract:
 
 ```python
 chunk_store.has_chunk(n)
+
 chunk_store.get_chunk(n)
+
 chunk_store.save_chunk(n, data)
+
 chunk_store.list_chunks()
+
 
 download.start_download(manifest, tracker_address)
 ```
@@ -386,8 +572,6 @@ Shared logging contract:
 logger.log_event(type, details)
 ```
 
----
-
 ## 6. Tracker Behaviour
 
 The tracker maintains a record of active peers.
@@ -399,15 +583,20 @@ The heartbeat includes the number of chunks currently held by that peer.
 The tracker:
 
 - Accepts peer registration.
+- Obtains peer IP addresses from their TCP connections.
 - Returns the available peer list.
+- Excludes the requesting peer from its own peer list.
 - Receives heartbeat updates.
-- Tracks peer activity.
-- Removes peers after three missed heartbeats.
-- Exposes current swarm information through `/status`.
+- Tracks peer activity and chunk counts.
+- Removes peers after the heartbeat timeout expires.
 
-The dashboard polls `/status` once per second.
+The tracker uses a thread-safe peer registry because multiple peer connections can be handled concurrently.
 
-It displays:
+The current tracker implementation accepts connections on `0.0.0.0` and uses a separate background cleanup thread.
+
+A `/status` JSON endpoint and web dashboard are planned project components.
+
+The intended dashboard displays:
 
 - Online peers.
 - Peer status.
@@ -416,7 +605,7 @@ It displays:
 - A 256-box chunk grid.
 - Failed or inactive peers in red.
 
----
+The intended dashboard refresh interval is once per second.
 
 ## 7. Experiments
 
@@ -450,6 +639,8 @@ Stop a peer during a download.
 
 Verify that the downloader can recover and obtain missing chunks from other peers.
 
+Measure the recovery time.
+
 ### S3: Network Conditions
 
 Apply network emulation using:
@@ -459,28 +650,73 @@ Apply network emulation using:
 
 Compare the system's performance under different network conditions.
 
----
+All experiment scenarios should be repeated five times, with logs collected for analysis.
 
 ## 8. Testing and Integration
 
-Planned communication tests in `tests/test_messages.py`:
+### Message Tests
+
+Tests in `tests/test_messages.py` cover:
 
 1. Successful 256 KiB binary payload round trip.
 2. Successful control message without a payload.
 3. `ConnectionError` when the connection closes before a complete message arrives.
 4. Rejection of an oversized `data_length`.
 5. Rejection of a message header missing `type`.
-6. Correct reconstruction of messages delivered in fragmented TCP reads.
+6. Correct reconstruction of messages delivered through fragmented send operations.
+7. Rejection of a header without a message type when sending.
+8. Rejection of an oversized outgoing payload.
+9. Rejection of a non-dictionary outgoing header.
+10. Rejection of invalid JSON headers.
+11. Rejection of a zero-length header.
 
-Integration checkpoints:
+Run the message tests from the repository root:
+
+```powershell
+python -m unittest tests.test_messages -v
+```
+
+### Tracker Integration Test
+
+`tests/dummy_peer.py` tests tracker behaviour using real TCP connections.
+
+It checks:
+
+- Successful downloader registration.
+- Successful seeder registration.
+- Invalid registration handling.
+- Peer list response.
+- Exclusion of the requesting peer.
+- Seeder chunk count.
+- Tracker-obtained host address.
+- Heartbeat chunk-count updates.
+- Unknown peer handling.
+- Removal of inactive peers.
+- Continued presence of active peers.
+
+Start the tracker in one terminal:
+
+```powershell
+python -m tracker.tracker
+```
+
+Run the dummy peer test in another terminal:
+
+```powershell
+python -m tests.dummy_peer
+```
+
+### Integration Checkpoints
+
+The complete system should demonstrate:
 
 - Seeder and downloader reconstruct a file with the correct SHA-256 hash.
 - Fresh repository clone builds and runs successfully.
-- One seeder and three downloaders can transfer from multiple sources.
+- One seeder and four downloaders can participate in the swarm.
+- Downloading can occur from multiple sources.
 - A peer can stop during a download without preventing completion.
 - Docker setup works across laptops.
-
----
+- Network experiments produce usable logs and results.
 
 ## 9. Git Workflow
 
@@ -497,15 +733,17 @@ Work should be committed to the appropriate feature branch, not directly to `mai
 
 ### Update Your Branch
 
-```bash
+```powershell
 git fetch origin
 git switch part1-tracker
 git pull
 ```
 
+Replace `part1-tracker` with your own branch when necessary.
+
 ### Commit Your Changes
 
-```bash
+```powershell
 git add .
 git commit -m "Describe your changes"
 git push
@@ -515,7 +753,7 @@ git push
 
 For a teammate working on Part 2:
 
-```bash
+```powershell
 git fetch origin
 git switch part2-download
 git merge origin/part1-tracker
@@ -523,7 +761,7 @@ git merge origin/part1-tracker
 
 For Part 3:
 
-```bash
+```powershell
 git fetch origin
 git switch part3-upload
 git merge origin/part1-tracker
@@ -531,52 +769,20 @@ git merge origin/part1-tracker
 
 Shared interfaces and configuration should be integrated early enough that teammates can implement against the same contracts.
 
----
+Each member should work on their own branch, review another part's code, and coordinate before integration.
 
-
-
-## 11. .gitignore
-
-Generated files and runtime data should not be committed.
-
-```gitignore
-data/
-logs/
-captures/
-__pycache__/
-*.pyc
-.venv/
-```
-
----
-
-## 12. Project Goals
-
-The final system should demonstrate:
-
-- Reliable peer discovery.
-- Direct peer-to-peer data transfer.
-- Parallel downloading from multiple sources.
-- Chunk integrity verification.
-- Recovery from peer failures.
-- Performance evaluation under different network conditions.
-- Monitoring through a live dashboard.
-
-
- ---
- ---
-## File Generation and Verification Tools
+## 10. File Generation and Verification Tools
 
 The project includes three Python utilities for generating test files, creating chunk manifests, and verifying file integrity.
 
-### 1. Test File Generator
+### 10.1 Test File Generator
 
 File: `tools/make_test_file.py`
 
 Generates a deterministic 64 MiB binary test file.
 
 - Output: `data/testfile.bin`
-- File size: 64 MiB (67,108,864 bytes)
+- File size: 64 MiB (67,108,864 bytes).
 - Generates data in 1 MiB blocks to avoid loading the entire file into memory.
 - Uses a fixed random seed (`42`) for repeatability within the same Python version.
 
@@ -586,7 +792,7 @@ Run from the repository root:
 python -m tools.make_test_file
 ```
 
-### 2. Manifest Generator
+### 10.2 Manifest Generator
 
 File: `tools/make_manifest.py`
 
@@ -615,7 +821,7 @@ Run:
 python -m tools.make_manifest
 ```
 
-### 3. File Verification Tool
+### 10.3 File Verification Tool
 
 File: `tools/verify_file.py`
 
@@ -650,7 +856,7 @@ Exit codes:
 |---|---|
 | 0 | Verification successful |
 | 1 | Verification failed |
-| 2 | Missing required command-line argument |
+| 2 | Usage error or missing required argument |
 
 ### Testing Results
 
@@ -663,9 +869,349 @@ The following normal-case checks have been completed successfully:
 
 Reference file hash for the generated test file:
 
-`45581d305941fbabc46eac1027f88e99fdc8dfd3de474343dc93a61766d2fd61`
+```text
+45581d305941fbabc46eac1027f88e99fdc8dfd3de474343dc93a61766d2fd61
+```
 
 ### Execution Convention
 
 Project Python modules should be executed from the repository root using module execution (`python -m`) to ensure imports from `common` resolve correctly.
 
+## 11. .gitignore
+
+Generated files and runtime data should not be committed.
+
+The project's `.gitignore` includes:
+
+```gitignore
+# Python
+__pycache__/
+*.py[cod]
+
+# Local runtime data
+data/
+logs/
+captures/
+
+# Virtual environments
+.venv/
+venv/
+
+# IDE
+.vscode/
+.idea/
+```
+
+## 12. Project Goals
+
+The final system should demonstrate:
+
+- Reliable peer discovery.
+- Direct peer-to-peer data transfer.
+- Parallel downloading from multiple sources.
+- Chunk integrity verification.
+- Recovery from peer failures.
+- Performance evaluation under different network conditions.
+- Monitoring through a live dashboard.
+- Reproducible experiments and measurable results.
+
+The final project should allow another person to clone the repository, configure the environment, start the tracker and peers, reproduce the file transfer, and verify the downloaded file's integrity.
+
+
+---
+
+## Tracker Implementation
+
+The tracker is responsible for maintaining the list of active peers in the P2P network and helping peers discover one another.
+
+### Implemented Features
+
+- **Peer registration (`REGISTER`):** Peers register with their peer ID, listening port, and seeder status. The tracker obtains the peer's IP address from the TCP connection.
+- **Registration acknowledgement (`REGISTER_ACK`):** Confirms successful registration.
+- **Heartbeat handling (`HEARTBEAT`):** Peers periodically report how many chunks they currently hold. The tracker updates their last-seen timestamp and chunk count.
+- **Peer discovery (`GET_PEERS`):** Returns the registered peers, excluding the requesting peer.
+- **Peer timeout cleanup:** A background thread checks for inactive peers every second. Peers are removed after 15 seconds without a heartbeat.
+- **Error handling:** Invalid registration requests receive `ERROR bad_request`. Requests from unregistered peers receive `ERROR unknown_peer` where applicable.
+- **Concurrent connections:** Each accepted client connection is handled in a separate thread.
+- **Thread safety:** A lock protects the shared peer registry from concurrent modifications.
+### Tracker Internal Implementation
+
+The tracker implementation in `tracker/tracker.py` includes the following functions:
+
+| Function | Responsibility |
+|---|---|
+| `handle_register()` | Validates registration details, records the peer's IP address and port, and sends `REGISTER_ACK`. |
+| `handle_heartbeat()` | Validates heartbeat information and updates the peer's chunk count and last-seen timestamp. |
+| `handle_get_peers()` | Validates the requester and returns the available peer list. |
+| `cleanup_peers()` | Identifies and removes peers that have exceeded the timeout period. |
+| `cleanup_loop()` | Runs periodic peer cleanup in the background. |
+| `handle_client()` | Receives and processes one client request per TCP connection, then closes the connection. |
+| `start_tracker()` | Creates the TCP server, listens for connections, and starts a separate thread for each client. |
+
+The tracker uses:
+- `threading.Lock()` to protect the shared peer registry.
+- `threading.Thread()` to handle concurrent client connections.
+- A daemon background thread for periodic peer cleanup.
+- Socket timeouts to prevent client connections from waiting indefinitely.
+- `SO_REUSEADDR` to allow the server to reuse its port after restarting.
+
+### Configuration
+
+| Setting | Value |
+|---|---:|
+| Tracker port | 9000 |
+| Heartbeat interval | 5 seconds |
+| Missed heartbeat threshold | 3 |
+| Peer timeout | 15 seconds |
+| Cleanup interval | 1 second |
+
+The tracker listens on `0.0.0.0`, allowing connections through available network interfaces. The default local tracker host for clients is `127.0.0.1`. For multi-machine testing, peers must configure `TRACKER_HOST` with the tracker's LAN IP address.
+
+### Running the Tracker
+
+Start the tracker from the project root:
+
+```powershell
+python -m tracker.tracker
+```
+
+The tracker listens on port 9000. Press `Ctrl+C` to shut it down.
+
+### Tracker Testing
+
+The integration test in `tests/dummy_peer.py` checks:
+
+1. Downloader and seeder registration.
+2. Invalid port rejection.
+3. Peer discovery and requester exclusion.
+4. Seeder chunk count and peer IP recording.
+5. Heartbeat updates to `chunks_held`.
+6. Rejection of requests from unknown peers.
+7. Removal of inactive peers after timeout.
+8. Preservation of active peers that continue sending heartbeats.
+
+Run the test with:
+
+```powershell
+python -m tests.dummy_peer
+```
+
+**Result:** All tracker integration tests passed.
+
+## Test Results
+
+### Message Protocol Tests
+
+Run:
+
+```powershell
+python -m unittest tests.test_messages -v
+```
+
+**Result:** 11 tests passed.
+
+The tests cover binary payload transmission, empty payloads, fragmented TCP reads, incomplete connections, malformed JSON, invalid headers, and oversized payload handling.
+
+### Tracker Integration Tests
+
+Run:
+
+```powershell
+python -m tests.dummy_peer
+```
+
+**Result:** All tests passed, including peer registration, discovery, heartbeat handling, and inactive peer removal.
+
+---
+
+## Tracker Peer Lifecycle Management
+
+### Overview
+The tracker manages peer registration, peer discovery, heartbeat monitoring, and inactive peer cleanup. It uses TCP for peer communication and HTTP for status monitoring.
+
+### Tracker Services
+
+| Service | Port | Purpose |
+|---|---:|---|
+| TCP Tracker | 9000 | Peer registration, discovery, heartbeats |
+| HTTP Status API | 9001 | Tracker status monitoring |
+
+### Peer Lifecycle
+
+Each registered peer maintains an `alive` status.
+
+- **Registration:** New peers register with their peer ID, host, port, seeder status, and available chunk count.
+- **Heartbeat:** Peers periodically send heartbeat messages to update their activity and chunk information.
+- **Timeout Detection:** Peers that fail to send heartbeats within 15 seconds are marked as dead.
+- **Dead Peer Retention:** Dead peer records remain in the tracker for 60 seconds before cleanup.
+- **Peer Revival:** A previously inactive peer can become alive again by sending a valid heartbeat.
+- **Peer Discovery:** The `GET_PEERS` operation excludes inactive peers from discovery results.
+
+### HTTP Status Monitoring
+
+The tracker provides an HTTP `/status` endpoint on port `9001`.
+
+It returns information about registered peers, including:
+
+- `peer_id`
+- `host`
+- `port`
+- `is_seed`
+- `chunks_held`
+- `alive`
+
+CORS support is enabled for HTTP status monitoring.
+
+### Testing
+
+Extended the tracker integration tests in `tests/dummy_peer.py` to verify:
+
+- Successful peer registration.
+- Peer discovery and self-exclusion.
+- Seeder chunk availability.
+- Heartbeat-based chunk count updates.
+- Rejection of unknown peers.
+- Removal of inactive peers from discovery.
+- Continued discovery of active peers.
+- Revival of previously inactive peers after a heartbeat.
+
+**Result:** All reported integration test checks passed, including heartbeat timeout detection and peer revival.
+
+---
+
+### Bad Peer (Corruption Testing)
+
+`tests/bad_peer.py` simulates a malicious or faulty peer that deliberately sends corrupted file chunks. It is used to test whether downloaders can detect corrupted data through SHA-256 verification and recover by requesting chunks from another peer.
+
+**Features:**
+- Registers with the tracker as a seeder (`is_seed=True`).
+- Advertises all 256 chunks through the `HAVE` response.
+- Serves the original test file and manifest.
+- Randomly selects a subset of chunks to corrupt.
+- Uses a fixed random seed (`42` by default), making corruption reproducible.
+- Flips one bit in the first byte of each selected chunk.
+- Supports configurable peer ID, port, corruption rate, and random seed.
+
+**Run:**
+
+Start the tracker first, then run:
+
+```powershell
+python -m tests.bad_peer
+```
+
+To customize corruption:
+
+```powershell
+python -m tests.bad_peer --corrupt-rate 0.2 --seed 42
+```
+
+**Default configuration:**
+- Peer ID: `bad_peer`
+- Port: `9103`
+- Corruption rate: `20%`
+- Random seed: `42`
+- Expected corrupted chunks: `51 out of 256`
+
+**Integration testing:**
+
+The bad peer is intended for testing downloader integrity verification and retry behaviour.
+
+Two scenarios will be tested during integration:
+1. With a good seeder available, the downloader should obtain valid chunks and complete the file with the correct SHA-256 hash.
+2. With only the bad peer available, corrupted chunks should fail hash verification and eventually exhaust the configured retry attempts without causing an infinite retry loop.
+
+Full corruption and recovery testing is deferred until the downloader implementation is integrated.
+
+---
+### Network Monitoring Dashboard
+
+The project includes a browser-based dashboard for monitoring the P2P network using the tracker's HTTP status API.
+
+**File:** `dashboard/index.html`
+
+**Features:**
+- Displays the total number of registered peers.
+- Shows active and dead peer counts.
+- Displays peer ID, IP address, port, peer type, and number of chunks held.
+- Distinguishes seeders from downloaders.
+- Automatically refreshes peer information every second.
+- Accepts a configurable tracker IP through the page URL.
+- Displays connection errors when the tracker is unavailable.
+- Fades previously displayed peer information when a request fails, preventing stale data from appearing live.
+- Uses a 2-second request timeout.
+
+**Running the dashboard:**
+
+1. Start the tracker:
+
+```powershell
+python -m tracker.tracker
+```
+
+2. Open `dashboard/index.html` in a web browser.
+
+Alternatively, from the project root:
+
+```powershell
+start .\dashboard\index.html
+```
+
+**Connecting to a tracker on another laptop:**
+
+```text
+index.html?tracker=192.168.1.20
+```
+
+Replace the example IP with the tracker machine's LAN IP address. Port `9001` must be reachable through the firewall.
+
+**Data source:**
+
+The dashboard retrieves JSON data from:
+
+```text
+http://<tracker-ip>:9001/status
+```
+
+It uses the following peer fields:
+- `peer_id`
+- `host`
+- `port`
+- `is_seed`
+- `chunks_held`
+- `alive`
+
+**Current limitations:**
+
+The dashboard currently monitors peer registration and availability. Download progress, transfer speeds, and exact chunk availability positions are not yet displayed because the current tracker status API does not provide those details.
+
+The dashboard uses plain HTML, CSS, and JavaScript. Its visual styling can be improved independently without changing the tracker API.
+
+---
+
+
+### Peer Advertised IP Address
+
+When peers run inside Docker containers, the tracker may see the container's Docker bridge or gateway address instead of the laptop's LAN IP address. This can prevent peers running on different laptops from connecting to each other.
+
+To address this, the REGISTER message supports an optional `advertise_host` field:
+
+- `peer_id`: Unique peer identifier.
+- `port`: Peer listening port.
+- `is_seed`: Whether the peer initially provides the complete file.
+- `advertise_host`: Optional IPv4 or IPv6 address that other peers should use to reach this peer.
+
+If `advertise_host` is not provided, the tracker maintains backward compatibility by using the peer's TCP connection source IP address.
+
+**Address validation:**
+
+The tracker validates advertised addresses using Python's `ipaddress` module.
+
+- Invalid addresses are rejected with `ERROR bad_request`.
+- Unspecified, multicast, and link-local addresses are rejected.
+- By default, public addresses are rejected.
+- The `ALLOW_PUBLIC_ADVERTISE` setting in `common/settings.py` controls whether public addresses are accepted. Its default value is `False`.
+
+For multi-laptop Docker deployment, each peer should advertise its host laptop's LAN IP address rather than its internal Docker container IP. The peer reads this address from the `PEER_HOST` environment variable.
+
+**Security limitation:** IP validation checks the format and address category, but it does not verify that a peer actually owns or can be reached at the advertised address. A malicious or incorrectly configured peer could advertise another address. This design is intended for a controlled, trusted LAN demonstration and does not provide peer authentication.

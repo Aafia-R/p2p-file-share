@@ -14,12 +14,17 @@
 # PEER <-> TRACKER
 # ------------------------------------------------------------
 #
-# REGISTER      {peer_id, port, is_seed}
-#               -> REGISTER_ACK {}
+# REGISTER:
+#   Required fields:
+#       peer_id: string
+#       port: integer
+#       is_seed: boolean
 #
-#               The tracker obtains the peer's host (IP address)
-#               from conn.getpeername()[0].
-#               Peers never send their own host.
+#   Optional fields:
+#       advertise_host: string (IPv4 or IPv6 address)
+#
+#   The tracker uses advertise_host when provided and valid.
+#   Otherwise, it uses the connection's source IP address.
 #
 # HEARTBEAT     {peer_id, chunks_held}
 #               -> No reply (one-way message).
@@ -72,6 +77,43 @@
 # The CHUNK response does not contain a hash.
 #
 # ============================================================
+
+# --------------------------------------------------
+# Tracker HTTP Status API
+# --------------------------------------------------
+#
+# GET http://<tracker_host>:9001/status
+#
+# Returns JSON containing all registered peers,
+# including alive and dead peers.
+#
+# Response:
+# {
+#     "peers": [
+#         {
+#             "peer_id": "peer1",
+#             "host": "127.0.0.1",
+#             "port": 9101,
+#             "is_seed": True,
+#             "chunks_held": 256,
+#             "alive": True
+#         }
+#     ]
+# }
+#
+# Peer status:
+# - alive = True: peer is active.
+# - alive = False: peer missed heartbeats and is considered dead.
+#
+# Dead peers remain visible for 60 seconds after being
+# marked dead, then are removed from the tracker.
+#
+# A heartbeat from a dead peer marks it alive again.
+#
+# GET_PEERS returns only alive peers.
+# The HTTP /status endpoint returns both alive and dead peers.
+#
+# CORS is enabled for dashboard access from another origin.
 
 
 import json

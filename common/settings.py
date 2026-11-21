@@ -4,7 +4,7 @@
 import os
 
 # --- Network ---
-TRACKER_HOST = os.environ.get("TRACKER_HOST", "localhost")
+TRACKER_HOST = os.environ.get("TRACKER_HOST", "127.0.0.1")
 TRACKER_PORT = int(os.environ.get("TRACKER_PORT", 9000))
 
 PEER_PORTS = [9101, 9102]
@@ -38,3 +38,7 @@ MAX_RETRIES = 3
 # --- Experiments ---
 NETEM_DELAY_MS = [50, 100]
 NETEM_LOSS_PERCENT = [1, 5]
+
+# Allow peers to advertise public IP addresses.
+# False = only private/loopback addresses are accepted.
+ALLOW_PUBLIC_ADVERTISE = False

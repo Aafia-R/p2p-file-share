@@ -119,6 +119,25 @@ class TestUploadServer(unittest.TestCase):
         with self.assertRaises(OSError):
             socket.create_connection(("127.0.0.1", self.port), timeout=2)
 
+    def test_peer_manifest_preferred_then_fallback(self):
+        peer_path = os.path.join(self.tmp.name, "peer_manifest.json")
+        with open(peer_path, "w") as f:
+            json.dump({"file_name": "peer-specific", "chunks": []}, f)
+        server = upload.start_upload_server(0, manifest_path=self.manifest_path,
+                                            peer_manifest_path=peer_path, host="127.0.0.1")
+        try:
+            _, data = request(server.port, {"type": GET_MANIFEST})
+            self.assertEqual(json.loads(data)["file_name"], "peer-specific")
+            os.remove(peer_path)                              # falls back to the shared one
+            _, data = request(server.port, {"type": GET_MANIFEST})
+            self.assertEqual(json.loads(data), self.manifest)
+            os.remove(self.manifest_path)                     # neither exists
+            header, _ = request(server.port, {"type": GET_MANIFEST})
+            self.assertEqual(header["type"], ERROR)
+            self.assertEqual(header["reason"], "not_found")
+        finally:
+            server.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

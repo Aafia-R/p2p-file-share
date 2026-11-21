@@ -11,7 +11,7 @@
 import os
 import socket
 import threading
-
+import time
 from common.messages import (
     CHUNK,
     ERROR,
@@ -35,10 +35,12 @@ IO_TIMEOUT = 10
 
 
 class UploadServer:
-    def __init__(self, port, manifest_path=DEFAULT_MANIFEST_PATH, host="0.0.0.0"):
+    def __init__(self, port, manifest_path=DEFAULT_MANIFEST_PATH, host="0.0.0.0",
+                 peer_manifest_path=None):
         self.host = host
-        self.port = port              # replaced by the real port if 0 was given
-        self.manifest_path = manifest_path
+        self.port = port  # replaced by the real port if 0 was given
+        self.manifest_path = manifest_path  # shared fallback (seeder's manifest)
+        self.peer_manifest_path = peer_manifest_path  # this peer's own copy, served first
         self._sock = None
         self._thread = None
         self._stop = threading.Event()
@@ -141,13 +143,30 @@ class UploadServer:
             except OSError:
                 pass
 
+    def _read_manifest(self):
+        """Peer-specific manifest first, shared one as fallback. None if neither exists."""
+        for path in (self.peer_manifest_path, self.manifest_path):
+            if not path:
+                continue
+            for _ in range(3):
+                try:
+                    with open(path, "rb") as f:
+                        return f.read()
+                except FileNotFoundError:
+                    break  # try the next path
+                except PermissionError:
+                    time.sleep(0.05)  # Windows: file briefly locked during a replace
+                except OSError:
+                    break
+        return None
+
     def _handle_get_manifest(self, conn, who):
-        try:
-            with open(self.manifest_path, "rb") as f:
-                manifest_bytes = f.read()
-        except OSError:
+        manifest_bytes = self._read_manifest()
+        if manifest_bytes is None:
             self._send_error(conn, "not_found")
-            logger.log_event("UPLOAD_MANIFEST_MISSING", {"from": who, "path": self.manifest_path})
+            logger.log_event("UPLOAD_MANIFEST_MISSING", {
+                "from": who,
+                "paths": [p for p in (self.peer_manifest_path, self.manifest_path) if p]})
             return
         try:
             send_message(conn, {"type": MANIFEST}, manifest_bytes)
@@ -195,8 +214,10 @@ class UploadServer:
             pass
 
 
-def start_upload_server(port, manifest_path=DEFAULT_MANIFEST_PATH, host="0.0.0.0"):
+def start_upload_server(port, manifest_path=DEFAULT_MANIFEST_PATH, host="0.0.0.0",
+                        peer_manifest_path=None):
     """Create and start an UploadServer. Returns it; call .stop() to shut down."""
-    server = UploadServer(port, manifest_path=manifest_path, host=host)
+    server = UploadServer(port, manifest_path=manifest_path, host=host,
+                          peer_manifest_path=peer_manifest_path)
     server.start()
     return server

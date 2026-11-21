@@ -1,5 +1,78 @@
 
-# common/messages.py
+# ============================================================
+# MESSAGE CONTRACT
+#
+# Each TCP connection carries one request and, where defined,
+# one response, then closes.
+#
+# Every message has:
+#   "type"        - message type (e.g. REGISTER, CHUNK).
+#   "data_length" - binary payload length, added automatically
+#                   by send_message().
+#
+# ------------------------------------------------------------
+# PEER <-> TRACKER
+# ------------------------------------------------------------
+#
+# REGISTER      {peer_id, port, is_seed}
+#               -> REGISTER_ACK {}
+#
+#               The tracker obtains the peer's host (IP address)
+#               from conn.getpeername()[0].
+#               Peers never send their own host.
+#
+# HEARTBEAT     {peer_id, chunks_held}
+#               -> No reply (one-way message).
+#
+#               chunks_held is the number of chunks currently
+#               held by the peer, not a list of chunk IDs.
+#
+# GET_PEERS     {peer_id}
+#               -> PEER_LIST {
+#                    peers: [
+#                      {peer_id, host, port, chunks_held}
+#                    ]
+#                  }
+#
+#               The list excludes the requesting peer.
+#
+# ------------------------------------------------------------
+# PEER <-> PEER
+# ------------------------------------------------------------
+#
+# GET_MANIFEST  {}
+#               -> MANIFEST {} + manifest JSON bytes in data.
+#
+# HAVE          {} (request)
+#               -> HAVE {chunks: [0, 1, 5, ...]} (reply).
+#
+#               The downloader polls each peer every 2 seconds.
+#               No unsolicited chunk-availability announcements.
+#
+# REQUEST_CHUNK {chunk_id}
+#               -> CHUNK {chunk_id} + chunk bytes in data.
+#               -> Or ERROR {reason: "not_found"}.
+#
+# ------------------------------------------------------------
+# GENERAL
+# ------------------------------------------------------------
+#
+# Any request that expects a response may receive:
+#   ERROR {reason}
+#
+# Standardized ERROR reasons:
+#   "not_found"    - requested chunk or manifest is not held.
+#   "bad_request"  - required fields are missing or invalid.
+#   "unknown_peer" - tracker does not know this peer_id.
+#
+# "unknown_peer" applies to GET_PEERS, not HEARTBEAT,
+# because HEARTBEAT does not receive a response.
+#
+# The downloader verifies chunk hashes using the manifest.
+# The CHUNK response does not contain a hash.
+#
+# ============================================================
+
 
 import json
 import struct

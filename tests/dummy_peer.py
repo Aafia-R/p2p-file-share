@@ -1,23 +1,13 @@
 
-# tests/dummy_peer.py
-#
-# Start the tracker first:
-#   python -m tracker.tracker
-#
-# Then run this test:
-#   python -m tests.dummy_peer
-#
-# Takes approximately 20 seconds because it tests peer timeout.
-
 import socket
 import time
 
 from common.settings import (
     TRACKER_HOST,
     TRACKER_PORT,
+    NUM_CHUNKS,
     PEER_TIMEOUT,
     HEARTBEAT_INTERVAL,
-    NUM_CHUNKS,
     REQUEST_TIMEOUT,
 )
 
@@ -33,222 +23,230 @@ from common.messages import (
 )
 
 
-# Counts how many tests fail.
-failures = 0
+# Number of successful and failed checks.
+passed = 0
+failed = 0
 
 
-def check(name, condition):
-    """Print the result of one test and count failures."""
+def check(description, condition):
+    """Print the result of one test."""
 
-    global failures
+    global passed, failed
 
     if condition:
-        print(f"PASS: {name}")
+        passed += 1
+        print(f"PASS: {description}")
     else:
-        print(f"FAIL: {name}")
-        failures += 1
+        failed += 1
+        print(f"FAIL: {description}")
 
 
-def request(header, expect_reply=True):
-    """Send one request over one TCP connection."""
+def request(message, expect_response=True):
+    """Send one message to the tracker over a new TCP connection."""
 
     try:
-        with socket.create_connection(
-            (TRACKER_HOST, TRACKER_PORT),
-            timeout=REQUEST_TIMEOUT
-        ) as sock:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(REQUEST_TIMEOUT)
+            sock.connect((TRACKER_HOST, TRACKER_PORT))
 
-            send_message(sock, header)
+            send_message(sock, message)
 
-            if expect_reply:
-                reply, _ = receive_message(sock)
-                return reply
+            if expect_response:
+                header, data = receive_message(sock)
+                return header
 
-        return None
+            # Heartbeats are one-way messages.
+            return None
 
     except (OSError, ConnectionError, ValueError) as error:
-        print(f"[TEST] Request failed: {error}")
+        print(f"Request failed: {error}")
         return None
 
 
-def register(peer_id, port, is_seed=False):
+def register(peer_id, port, is_seed):
     """Register a peer with the tracker."""
 
     return request({
         "type": REGISTER,
         "peer_id": peer_id,
         "port": port,
-        "is_seed": is_seed
+        "is_seed": is_seed,
     })
 
 
 def heartbeat(peer_id, chunks_held):
-    """Send a one-way heartbeat to the tracker."""
+    """Send a heartbeat without expecting a response."""
 
     request(
         {
             "type": HEARTBEAT,
             "peer_id": peer_id,
-            "chunks_held": chunks_held
+            "chunks_held": chunks_held,
         },
-        expect_reply=False
+        expect_response=False,
     )
 
 
 def get_peers(peer_id):
-    """Ask the tracker for all other registered peers."""
+    """Ask the tracker for other active peers."""
 
     return request({
         "type": GET_PEERS,
-        "peer_id": peer_id
+        "peer_id": peer_id,
     })
 
 
 def find_peer(peer_list, peer_id):
-    """Find a peer by ID, or return None if it isn't present."""
+    """Find a peer by ID in a peer list."""
 
     return next(
-        (peer for peer in peer_list if peer.get("peer_id") == peer_id),
-        None
+        (peer for peer in peer_list if peer["peer_id"] == peer_id),
+        None,
     )
 
 
 def main():
 
-    # --------------------------------------------------------
-    # 1. Test peer registration
-    # --------------------------------------------------------
+    print("\n========== TRACKER TESTS ==========\n")
 
-    r = register("test_a", 9101)
+    # --------------------------------------------------
+    # 1. Register a downloader.
+    # --------------------------------------------------
+
+    response = register("test_a", 9101, False)
 
     check(
         "downloader registration gets REGISTER_ACK",
-        r is not None and r.get("type") == REGISTER_ACK
+        response is not None and response.get("type") == REGISTER_ACK,
     )
 
-    r = register("test_b", 9102, is_seed=True)
-    
+    # --------------------------------------------------
+    # 2. Register a seeder.
+    # --------------------------------------------------
+
+    response = register("test_b", 9102, True)
 
     check(
         "seeder registration gets REGISTER_ACK",
-        r is not None and r.get("type") == REGISTER_ACK
+        response is not None and response.get("type") == REGISTER_ACK,
     )
 
-    # Send an immediate heartbeat so the seeder stays alive
-    # while the remaining setup tests are running.
-    heartbeat("test_b", NUM_CHUNKS)
+    # --------------------------------------------------
+    # 3. Invalid registration.
+    # --------------------------------------------------
 
-    # --------------------------------------------------------
-    # 2. Test invalid registration
-    # --------------------------------------------------------
-
-    r = register("test_bad", 99999)
+    response = register("test_invalid", 0, False)
 
     check(
         "invalid port gets ERROR bad_request",
-        r is not None
-        and r.get("type") == ERROR
-        and r.get("reason") == "bad_request"
+        response is not None
+        and response.get("type") == ERROR
+        and response.get("reason") == "bad_request",
     )
 
-    # --------------------------------------------------------
-    # 3. Test peer discovery
-    # --------------------------------------------------------
+    # --------------------------------------------------
+    # 4. Peer discovery.
+    # --------------------------------------------------
 
-    r = get_peers("test_a")
+    response = get_peers("test_a")
 
-    valid_peer_list = (
-        r is not None and r.get("type") == PEER_LIST
+    check(
+        "GET_PEERS returns PEER_LIST",
+        response is not None and response.get("type") == PEER_LIST,
     )
 
-    check("GET_PEERS returns PEER_LIST", valid_peer_list)
+    peer_list = response.get("peers", []) if response else []
 
-    if valid_peer_list:
+    ids = [peer["peer_id"] for peer in peer_list]
 
-        ids = [peer["peer_id"] for peer in r["peers"]]
+    check(
+        "peer list excludes the requester",
+        "test_a" not in ids,
+    )
 
-        check(
-            "peer list excludes the requester",
-            "test_a" not in ids
-        )
+    check(
+        "peer list contains the other peer",
+        "test_b" in ids,
+    )
 
-        check(
-            "peer list contains the other peer",
-            "test_b" in ids
-        )
+    # --------------------------------------------------
+    # 5. Seeder information and host information.
+    # --------------------------------------------------
 
-        seed = find_peer(r["peers"], "test_b")
+    seeder = find_peer(peer_list, "test_b")
 
-        check(
-            "seeder reports all chunks",
-            seed is not None
-            and seed["chunks_held"] == NUM_CHUNKS
-        )
+    check(
+        "seeder reports all chunks",
+        seeder is not None
+        and seeder["chunks_held"] == NUM_CHUNKS,
+    )
 
-        check(
-            "tracker records the peer host",
-            seed is not None and bool(seed["host"])
-        )
+    check(
+        "tracker records the peer host",
+        seeder is not None
+        and isinstance(seeder["host"], str)
+        and bool(seeder["host"]),
+    )
 
-    # --------------------------------------------------------
-    # 4. Test heartbeat updates
-    # --------------------------------------------------------
+    # --------------------------------------------------
+    # 6. Heartbeat updates chunks_held.
+    # --------------------------------------------------
 
     heartbeat("test_a", 10)
-
-    # Poll until the tracker reports the updated chunk count.
-    # This avoids relying on an arbitrary fixed sleep.
 
     deadline = time.time() + 2
     updated = False
 
     while time.time() < deadline:
+        response = get_peers("test_b")
 
-        r = get_peers("test_b")
+        if response is not None and response.get("type") == PEER_LIST:
+            peer = find_peer(response["peers"], "test_a")
 
-        if r is not None and r.get("type") == PEER_LIST:
-
-            peer_a = find_peer(r["peers"], "test_a")
-
-            if peer_a is not None and peer_a["chunks_held"] == 10:
+            if peer is not None and peer["chunks_held"] == 10:
                 updated = True
                 break
 
         time.sleep(0.1)
 
-    check("heartbeat updates chunks_held", updated)
+    check(
+        "heartbeat updates chunks_held",
+        updated,
+    )
 
-    # --------------------------------------------------------
-    # 5. Test unknown peer
-    # --------------------------------------------------------
+    # --------------------------------------------------
+    # 7. Unknown peer.
+    # --------------------------------------------------
 
-    r = get_peers("ghost")
+    response = get_peers("unknown_peer")
 
     check(
         "unregistered peer gets ERROR unknown_peer",
-        r is not None
-        and r.get("type") == ERROR
-        and r.get("reason") == "unknown_peer"
+        response is not None
+        and response.get("type") == ERROR
+        and response.get("reason") == "unknown_peer",
     )
 
-    # --------------------------------------------------------
-    # 6. Test inactive peer removal
-    # --------------------------------------------------------
+    # --------------------------------------------------
+    # 8. Register a peer that will become silent.
+    # --------------------------------------------------
 
-    r = register("test_silent", 9103)
+    response = register("test_silent", 9103, False)
 
     check(
         "silent peer registers successfully",
-        r is not None and r.get("type") == REGISTER_ACK
+        response is not None and response.get("type") == REGISTER_ACK,
     )
+
+    # --------------------------------------------------
+    # 9. Keep test_a and test_b alive while test_silent
+    #    stops sending heartbeats.
+    # --------------------------------------------------
 
     print(
         f"\nWaiting approximately {PEER_TIMEOUT + 3} seconds "
         "for the silent peer to time out...\n"
     )
-
-    # Keep test_a and test_b alive while test_silent
-    # deliberately stops sending heartbeats.
 
     end = time.time() + PEER_TIMEOUT + 3
 
@@ -258,44 +256,75 @@ def main():
         heartbeat("test_b", NUM_CHUNKS)
 
         time.sleep(
-            min(HEARTBEAT_INTERVAL, max(0, end - time.time()))
+            min(
+                HEARTBEAT_INTERVAL,
+                max(0, end - time.time()),
+            )
         )
 
-    r = get_peers("test_a")
+    # --------------------------------------------------
+    # 10. Dead peer should be excluded from discovery.
+    # --------------------------------------------------
 
-    valid_peer_list = (
-        r is not None and r.get("type") == PEER_LIST
+    response = get_peers("test_a")
+
+    ids = (
+        [peer["peer_id"] for peer in response.get("peers", [])]
+        if response is not None and response.get("type") == PEER_LIST
+        else []
     )
 
-    if valid_peer_list:
+    check(
+        "silent peer was excluded from peer discovery",
+        "test_silent" not in ids,
+    )
 
-        ids = [peer["peer_id"] for peer in r["peers"]]
+    check(
+        "active peer remains in peer discovery",
+        "test_b" in ids,
+    )
 
-        check(
-            "silent peer was removed",
-            "test_silent" not in ids
-        )
+    # --------------------------------------------------
+    # 11. A dead peer comes back alive when it sends
+    #     a heartbeat.
+    # --------------------------------------------------
 
-        check(
-            "active peer remains registered",
-            "test_b" in ids
-        )
+    heartbeat("test_silent", 5)
 
+    deadline = time.time() + 2
+    revived = False
+
+    while time.time() < deadline:
+
+        response = get_peers("test_a")
+
+        if response is not None and response.get("type") == PEER_LIST:
+
+            peer = find_peer(response["peers"], "test_silent")
+
+            if peer is not None and peer["chunks_held"] == 5:
+                revived = True
+                break
+
+        time.sleep(0.1)
+
+    check(
+        "dead peer revives after a heartbeat",
+        revived,
+    )
+
+    # --------------------------------------------------
+    # Final summary.
+    # --------------------------------------------------
+
+    print("\n========== TEST SUMMARY ==========")
+    print(f"Passed: {passed}")
+    print(f"Failed: {failed}")
+
+    if failed == 0:
+        print("\nALL TESTS PASSED")
     else:
-        check("final peer list is available", False)
-
-    # --------------------------------------------------------
-    # Final result
-    # --------------------------------------------------------
-
-    print("\n" + "=" * 40)
-
-    if failures == 0:
-        print("ALL TESTS PASSED")
-    else:
-        print(f"{failures} TEST(S) FAILED")
-
-    print("=" * 40)
+        print("\nSOME TESTS FAILED")
 
 
 if __name__ == "__main__":

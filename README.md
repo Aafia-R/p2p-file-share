@@ -1021,3 +1021,58 @@ python -m tests.dummy_peer
 ```
 
 **Result:** All tests passed, including peer registration, discovery, heartbeat handling, and inactive peer removal.
+
+---
+
+## Tracker Peer Lifecycle Management
+
+### Overview
+The tracker manages peer registration, peer discovery, heartbeat monitoring, and inactive peer cleanup. It uses TCP for peer communication and HTTP for status monitoring.
+
+### Tracker Services
+
+| Service | Port | Purpose |
+|---|---:|---|
+| TCP Tracker | 9000 | Peer registration, discovery, heartbeats |
+| HTTP Status API | 9001 | Tracker status monitoring |
+
+### Peer Lifecycle
+
+Each registered peer maintains an `alive` status.
+
+- **Registration:** New peers register with their peer ID, host, port, seeder status, and available chunk count.
+- **Heartbeat:** Peers periodically send heartbeat messages to update their activity and chunk information.
+- **Timeout Detection:** Peers that fail to send heartbeats within 15 seconds are marked as dead.
+- **Dead Peer Retention:** Dead peer records remain in the tracker for 60 seconds before cleanup.
+- **Peer Revival:** A previously inactive peer can become alive again by sending a valid heartbeat.
+- **Peer Discovery:** The `GET_PEERS` operation excludes inactive peers from discovery results.
+
+### HTTP Status Monitoring
+
+The tracker provides an HTTP `/status` endpoint on port `9001`.
+
+It returns information about registered peers, including:
+
+- `peer_id`
+- `host`
+- `port`
+- `is_seed`
+- `chunks_held`
+- `alive`
+
+CORS support is enabled for HTTP status monitoring.
+
+### Testing
+
+Extended the tracker integration tests in `tests/dummy_peer.py` to verify:
+
+- Successful peer registration.
+- Peer discovery and self-exclusion.
+- Seeder chunk availability.
+- Heartbeat-based chunk count updates.
+- Rejection of unknown peers.
+- Removal of inactive peers from discovery.
+- Continued discovery of active peers.
+- Revival of previously inactive peers after a heartbeat.
+
+**Result:** All reported integration test checks passed, including heartbeat timeout detection and peer revival.

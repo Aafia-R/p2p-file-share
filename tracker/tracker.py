@@ -1,8 +1,10 @@
-# tracker/tracker.py
 
 import socket
 import threading
 import time
+import json
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from common.settings import (
     TRACKER_PORT,
@@ -22,21 +24,30 @@ from common.messages import (
     send_message,
 )
 
-# How often we check for dead peers (seconds).
+
+# How often the tracker checks for inactive peers.
 CLEANUP_INTERVAL = 1
 
-# peer_id -> {host, port, is_seed, chunks_held, last_seen}
+# How long dead peers remain visible before deletion.
+DEAD_PEER_RETENTION = 60
+
+# HTTP status endpoint port.
+STATUS_PORT = 9001
+
+
+# peer_id -> peer information
 peers = {}
 peers_lock = threading.Lock()
 
 
 def handle_register(conn, header):
-    """Register a peer (or update it if it registers again)."""
+    """Register a peer or update an existing registration."""
 
     peer_id = header.get("peer_id")
     port = header.get("port")
     is_seed = header.get("is_seed")
 
+    # Validate registration information.
     if (
         not isinstance(peer_id, str)
         or not peer_id
@@ -48,8 +59,9 @@ def handle_register(conn, header):
         send_message(conn, {"type": ERROR, "reason": "bad_request"})
         return
 
-    # Host comes from the socket, peers never send their own.
+    # Obtain the peer's IP address from its TCP connection.
     host = conn.getpeername()[0]
+    now = time.time()
 
     with peers_lock:
         peers[peer_id] = {
@@ -57,25 +69,23 @@ def handle_register(conn, header):
             "port": port,
             "is_seed": is_seed,
             "chunks_held": NUM_CHUNKS if is_seed else 0,
-            "last_seen": time.time(),
+            "last_seen": now,
+            "alive": True,
+            "dead_since": None,
         }
 
     print(f"[TRACKER] Registered {peer_id} ({host}:{port}) seed={is_seed}")
+
     send_message(conn, {"type": REGISTER_ACK})
 
 
 def handle_heartbeat(header):
-    """Update last_seen and chunks_held. One-way, no reply."""
+    """Update a peer's activity and the number of chunks it holds."""
 
     peer_id = header.get("peer_id")
     chunks_held = header.get("chunks_held")
-    # debugging line
-    print(
-    f"[TRACKER] DEBUG heartbeat: "
-    f"peer_id={peer_id!r}, chunks_held={chunks_held!r}, "
-    f"NUM_CHUNKS={NUM_CHUNKS}"
-    )
 
+    # Validate heartbeat information.
     if (
         not isinstance(peer_id, str)
         or not peer_id
@@ -88,13 +98,17 @@ def handle_heartbeat(header):
     with peers_lock:
         if peer_id not in peers:
             return
+
         peers[peer_id]["chunks_held"] = chunks_held
         peers[peer_id]["last_seen"] = time.time()
-        print(f"[TRACKER] Heartbeat received from {peer_id}") 
+
+        # A dead peer becomes alive again when it sends a heartbeat.
+        peers[peer_id]["alive"] = True
+        peers[peer_id]["dead_since"] = None
 
 
 def handle_get_peers(conn, header):
-    """Reply with all other registered peers."""
+    """Return all other active peers, excluding the requester."""
 
     peer_id = header.get("peer_id")
 
@@ -103,7 +117,8 @@ def handle_get_peers(conn, header):
         return
 
     with peers_lock:
-        if peer_id not in peers:
+        # The requester must be registered and alive.
+        if peer_id not in peers or not peers[peer_id]["alive"]:
             peer_list = None
         else:
             peer_list = [
@@ -114,10 +129,10 @@ def handle_get_peers(conn, header):
                     "chunks_held": info["chunks_held"],
                 }
                 for other_id, info in peers.items()
-                if other_id != peer_id
+                if other_id != peer_id and info["alive"]
             ]
 
-    # Send after releasing the lock so a slow peer can't block everyone.
+    # Send the response after releasing the lock.
     if peer_list is None:
         send_message(conn, {"type": ERROR, "reason": "unknown_peer"})
         return
@@ -126,53 +141,112 @@ def handle_get_peers(conn, header):
 
 
 def cleanup_peers():
-    """Remove peers that missed too many heartbeats."""
+    """
+    Mark inactive peers as dead.
+    Remove dead peers after the retention period.
+    """
 
     now = time.time()
 
     with peers_lock:
-        expired = [
-            peer_id
-            for peer_id, info in peers.items()
-            if now - info["last_seen"] >= PEER_TIMEOUT
-        ]
-        for peer_id in expired:
-            age = now - peers[peer_id]["last_seen"]
-            print(f"[TRACKER] Removing {peer_id}, last seen {age:.1f}s ago")
-            del peers[peer_id]
+        for peer_id in list(peers.keys()):
+            info = peers[peer_id]
+            age = now - info["last_seen"]
+
+            # First stage: mark the peer as dead.
+            if info["alive"] and age >= PEER_TIMEOUT:
+                info["alive"] = False
+                info["dead_since"] = now
+
+                print(
+                    f"[TRACKER] Marked {peer_id} dead "
+                    f"(last seen {age:.1f}s ago)"
+                )
+
+            # Second stage: remove the peer after 60 seconds.
+            elif (
+                not info["alive"]
+                and info["dead_since"] is not None
+                and now - info["dead_since"] >= DEAD_PEER_RETENTION
+            ):
+                print(f"[TRACKER] Removing old dead peer {peer_id}")
+                del peers[peer_id]
 
 
 def cleanup_loop():
+    """Continuously check for inactive peers."""
+
     while True:
         time.sleep(CLEANUP_INTERVAL)
         cleanup_peers()
 
 
+class StatusHandler(BaseHTTPRequestHandler):
+    """HTTP handler that exposes tracker status as JSON."""
+
+    def do_GET(self):
+
+        # Only /status is supported.
+        if self.path != "/status":
+            self.send_error(404, "Not Found")
+            return
+
+        # Create a snapshot of all peers.
+        with peers_lock:
+            peer_list = [
+                {
+                    "peer_id": peer_id,
+                    "host": info["host"],
+                    "port": info["port"],
+                    "is_seed": info["is_seed"],
+                    "chunks_held": info["chunks_held"],
+                    "alive": info["alive"],
+                }
+                for peer_id, info in peers.items()
+            ]
+
+        response = json.dumps({"peers": peer_list}).encode("utf-8")
+
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Content-Length", str(len(response)))
+        self.end_headers()
+
+        self.wfile.write(response)
+
+    def log_message(self, format, *args):
+        """Disable default HTTP request logging."""
+        pass
+
+
 def handle_client(conn, address):
-    """Handle one request from one connection."""
+    """Handle one TCP request from one peer."""
 
     try:
-        # Don't let a silent connection hold this thread forever.
         conn.settimeout(REQUEST_TIMEOUT)
 
         header, data = receive_message(conn)
         message_type = header["type"]
 
-        # Heartbeats are too frequent to print.
+        # Avoid printing every heartbeat.
         if message_type != HEARTBEAT:
             print(f"[TRACKER] {message_type} from {address[0]}")
 
-        # Tracker messages never carry binary data.
+        # Tracker messages must not contain binary payloads.
         if data:
             send_message(conn, {"type": ERROR, "reason": "bad_request"})
             return
 
         if message_type == REGISTER:
             handle_register(conn, header)
+
         elif message_type == HEARTBEAT:
             handle_heartbeat(header)
+
         elif message_type == GET_PEERS:
             handle_get_peers(conn, header)
+
         else:
             send_message(conn, {"type": ERROR, "reason": "bad_request"})
 
@@ -184,24 +258,48 @@ def handle_client(conn, address):
 
 
 def start_tracker():
+    """Start the TCP tracker and HTTP status server."""
+
+    # TCP server for peer communication.
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 
-    # 0.0.0.0 = accept connections from other laptops/containers.
+    # Accept connections from other machines.
     server.bind(("0.0.0.0", TRACKER_PORT))
     server.listen()
 
-    # Timeout on accept so Ctrl+C works on Windows.
+    # Allows Ctrl+C to work while accept() is waiting.
     server.settimeout(1)
 
-    print(f"[TRACKER] Listening on port {TRACKER_PORT}")
+    # HTTP server for dashboard/status requests.
+    status_server = ThreadingHTTPServer(
+        ("0.0.0.0", STATUS_PORT),
+        StatusHandler,
+    )
+    status_server.daemon_threads = True
 
-    threading.Thread(target=cleanup_loop, daemon=True).start()
+    threading.Thread(
+        target=status_server.serve_forever,
+        daemon=True,
+    ).start()
+
+    print(f"[TRACKER] Listening on TCP port {TRACKER_PORT}")
+    print(
+        f"[TRACKER] Status endpoint: "
+        f"http://127.0.0.1:{STATUS_PORT}/status"
+    )
+
+    # Start background peer cleanup.
+    threading.Thread(
+        target=cleanup_loop,
+        daemon=True,
+    ).start()
 
     try:
         while True:
             try:
                 conn, address = server.accept()
+
             except socket.timeout:
                 continue
 
@@ -216,6 +314,8 @@ def start_tracker():
 
     finally:
         server.close()
+        status_server.shutdown()
+        status_server.server_close()
 
 
 if __name__ == "__main__":

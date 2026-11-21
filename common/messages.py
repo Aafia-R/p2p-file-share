@@ -73,6 +73,43 @@
 #
 # ============================================================
 
+# --------------------------------------------------
+# Tracker HTTP Status API
+# --------------------------------------------------
+#
+# GET http://<tracker_host>:9001/status
+#
+# Returns JSON containing all registered peers,
+# including alive and dead peers.
+#
+# Response:
+# {
+#     "peers": [
+#         {
+#             "peer_id": "peer1",
+#             "host": "127.0.0.1",
+#             "port": 9101,
+#             "is_seed": True,
+#             "chunks_held": 256,
+#             "alive": True
+#         }
+#     ]
+# }
+#
+# Peer status:
+# - alive = True: peer is active.
+# - alive = False: peer missed heartbeats and is considered dead.
+#
+# Dead peers remain visible for 60 seconds after being
+# marked dead, then are removed from the tracker.
+#
+# A heartbeat from a dead peer marks it alive again.
+#
+# GET_PEERS returns only alive peers.
+# The HTTP /status endpoint returns both alive and dead peers.
+#
+# CORS is enabled for dashboard access from another origin.
+
 
 import json
 import struct

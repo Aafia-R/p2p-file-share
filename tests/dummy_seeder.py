@@ -157,9 +157,16 @@ def main():
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server.bind(("0.0.0.0", args.port))
     server.listen(50)
+    # On Windows, Ctrl+C is ignored while accept() blocks. A 1 second timeout
+    # wakes the loop up regularly so Ctrl+C works.
+    server.settimeout(1.0)
     try:
         while True:
-            conn, _ = server.accept()
+            try:
+                conn, _ = server.accept()
+            except socket.timeout:
+                continue
+            conn.settimeout(None)  # the accepted socket inherits the timeout; handle() sets its own
             threading.Thread(target=handle, args=(conn, args), daemon=True).start()
     except KeyboardInterrupt:
         print("stopped")

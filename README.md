@@ -1215,3 +1215,136 @@ The tracker validates advertised addresses using Python's `ipaddress` module.
 For multi-laptop Docker deployment, each peer should advertise its host laptop's LAN IP address rather than its internal Docker container IP. The peer reads this address from the `PEER_HOST` environment variable.
 
 **Security limitation:** IP validation checks the format and address category, but it does not verify that a peer actually owns or can be reached at the advertised address. A malicious or incorrectly configured peer could advertise another address. This design is intended for a controlled, trusted LAN demonstration and does not provide peer authentication.
+
+---
+## Docker Deployment (Multi-Laptop Setup)
+
+The project supports running the P2P swarm across three laptops using Docker containers.
+
+### Deployment Architecture
+
+The swarm consists of one tracker and five peers:
+
+| Laptop | Components | Role |
+|---|---|---|
+| Laptop 1 | Tracker, Peer 1, Peer 2 | Seeder and downloader |
+| Laptop 2 | Peer 3, Peer 4 | Downloaders |
+| Laptop 3 | Peer 5 | Downloader |
+
+The tracker runs on Laptop 1. All peers connect to it using Laptop 1's LAN IPv4 address.
+
+### Prerequisites
+
+Each laptop must have:
+
+- Docker Desktop installed and running.
+- The project repository cloned.
+- The same project code and Docker image.
+- Network connectivity to Laptop 1.
+
+Laptop 1 additionally requires:
+
+- `data/testfile.bin`
+- `data/manifest.json`
+
+Downloaders do not need their own copies of these files. They obtain the manifest and file chunks from the swarm.
+
+### Build the Docker Image
+
+Build the image separately on **each laptop** from the project root:
+
+```powershell
+docker build -f docker/Dockerfile -t p2p-file-share .
+```
+
+### Network Configuration
+
+Find each laptop's LAN IPv4 address:
+
+```powershell
+ipconfig
+```
+
+Use the IPv4 address of Laptop 1 as the tracker address on Laptop 2 and Laptop 3.
+
+Required inbound ports:
+
+| Laptop | Port | Purpose |
+|---|---:|---|
+| Laptop 1 | 9000 | Tracker TCP communication |
+| Laptop 1 | 9001 | Tracker HTTP status API |
+| Laptop 1 | 9101, 9102 | Peer 1 and Peer 2 |
+| Laptop 2 | 9101, 9102 | Peer 3 and Peer 4 |
+| Laptop 3 | 9101 | Peer 5 |
+
+Allow the required inbound connections through the host firewall. All laptops must be able to communicate over the LAN. Some Wi-Fi networks enable client isolation, which prevents devices from communicating directly.
+
+### Starting the Swarm
+
+Start the laptops in this order.
+
+**1. Laptop 1 — Tracker, Peer 1 and Peer 2**
+
+From the project root:
+
+```powershell
+.\docker\start_laptop1.ps1
+```
+
+Laptop 1 starts the tracker, waits for it to become available, starts Peer 1 as the seeder, waits for its chunks to be registered, and then starts Peer 2 as a downloader.
+
+**2. Laptop 2 — Peer 3 and Peer 4**
+
+Replace `LAPTOP1_IP` with Laptop 1's actual LAN IPv4 address:
+
+```powershell
+.\docker\start_laptop2.ps1 -TrackerIP "LAPTOP1_IP"
+```
+
+The script checks access to the tracker status API on port 9001 and tracker TCP port 9000 before starting both downloader peers.
+
+**3. Laptop 3 — Peer 5**
+
+```powershell
+.\docker\start_laptop3.ps1 -TrackerIP "LAPTOP1_IP"
+```
+
+This script performs the same tracker connectivity checks before starting Peer 5.
+
+The scripts automatically detect the local LAN IPv4 address. If necessary, it can be supplied explicitly using `-LanIP`.
+
+### Monitoring the Swarm
+
+Check running Docker containers:
+
+```powershell
+docker ps
+```
+
+View the tracker status endpoint from Laptop 1:
+
+```text
+http://localhost:9001/status
+```
+
+The endpoint provides information about registered peers and their status.
+
+### Stopping the Swarm
+
+Run the following command from the project root on each laptop:
+
+```powershell
+.\docker\stop_all.ps1
+```
+
+The cleanup script discovers and removes existing Docker containers whose names contain `p2p-`, including stopped containers.
+
+It does not delete the project's `data/` directory or downloaded peer chunks.
+
+### Important Notes
+
+- Each laptop must build or obtain the same Docker image independently.
+- The tracker must be running before remote downloader peers are started.
+- Peer containers use their host laptop's LAN IP as their advertised address so other laptops can connect to them.
+- Docker container ports are mapped to the corresponding host ports.
+- The multi-laptop deployment scripts have been prepared; end-to-end deployment and connectivity testing are still pending.

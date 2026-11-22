@@ -1,0 +1,11 @@
+
+data/
+logs/
+captures/
+__pycache__/
+*.pyc
+.git/
+.venv/
+venv/
+report/
+experiments/results/

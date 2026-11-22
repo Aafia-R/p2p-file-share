@@ -15,9 +15,20 @@ How it works
       after PEER_MAX_FAILS failures in a row, if another source is still
       active. The LAST source is not dropped that quickly: it gets a backoff
       and SOLE_PEER_MAX_FAILS tries, so a slow or lossy link is not mistaken
-      for a dead peer. Each chunk is still limited to MAX_RETRIES attempts.
+      for a dead peer. A "not_found" reply (out-of-date HAVE) is not a failure.
     * HAVE lists are refreshed every HAVE_REFRESH_INTERVAL seconds, and (when
       started through start_download) the tracker is polled for new peers.
+    * A peer whose workers have all stopped (dropped, crashed) is REVIVED with
+      new workers when the tracker lists it again, at most once per
+      REVIVE_COOLDOWN seconds, using the address the tracker reports now.
+    * A chunk gets MAX_RETRIES attempts per round. After that it gets a new
+      round as soon as a peer that has not failed it reports it in HAVE (for
+      example a peer that joined later), or else after GIVE_UP_COOLDOWN s. The download fails only when no new chunk has arrived for
+      NO_PROGRESS_TIMEOUT seconds, or, without tracker polling, when no
+      worker is left.
+    * Chunk order is "random" (a fixed shuffled order per downloader, seeded
+      with its peer id), so downloaders hold different chunks and can serve
+      each other instead of all fetching the same chunks from the seeder.
     * If a worker stops for any reason, the chunk it was waiting for goes back
       to the scheduler and the peer stays in use while its other worker lives.
 
@@ -75,9 +86,12 @@ PEER_MAX_FAILS = 3          # failures in a row before a peer is dropped, IF ano
 SOLE_PEER_MAX_FAILS = 10    # failures in a row before the ONLY source is dropped
 BACKOFF_START = 0.5         # seconds to wait after a failure when this is the only source...
 BACKOFF_MAX = 4.0           # ...doubling each time up to this
-STUCK_GRACE = 10.0          # a worker waits this long for HAVE refreshes/new peers when no peer holds a needed chunk
-NO_PEER_GRACE = 30.0        # with no workers alive, wait this long for the tracker to list a usable peer
-TRACKER_POLL_INTERVAL = 5.0 # how often the tracker is asked for new peers
+TRACKER_POLL_INTERVAL = 2.0 # how often the tracker is asked for new (or returning) peers
+CHUNK_READ_TIMEOUT = 10.0   # per socket read while receiving a CHUNK reply (connecting still uses REQUEST_TIMEOUT)
+REVIVE_COOLDOWN = 5.0       # a peer whose workers all stopped is revived at most this often
+GIVE_UP_COOLDOWN = 10.0     # a chunk that used all MAX_RETRIES attempts waits this long for a new round
+NO_PROGRESS_TIMEOUT = 120.0 # give up when no new chunk has arrived for this long
+CHUNK_STRATEGY = "random"   # scheduler order: "random" (default), "in_order" or "rarest"
 
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -96,10 +110,14 @@ def _split_address(address):
     return address[0], int(address[1])
 
 
-def _ask(host, port, header):
+def _ask(host, port, header, read_timeout=None):
     """One request, one reply, one connection (as in the message contract).
-    REQUEST_TIMEOUT applies to connecting and to every read."""
+    REQUEST_TIMEOUT applies to connecting. Every later send/read uses
+    read_timeout if given (chunk transfers: a pause on a slow or lossy link
+    is not a dead peer), else REQUEST_TIMEOUT too."""
     with socket.create_connection((host, port), timeout=REQUEST_TIMEOUT) as s:
+        if read_timeout is not None:
+            s.settimeout(read_timeout)
         M.send_message(s, header)
         return M.receive_message(s)
 
@@ -186,7 +204,8 @@ def fetch_chunk(peer, n):
     reason: timeout / connection_error / not_found / bad_request / bad_reply"""
     try:
         header, data = _ask(peer["host"], peer["port"],
-                            {"type": M.REQUEST_CHUNK, "chunk_id": n})
+                            {"type": M.REQUEST_CHUNK, "chunk_id": n},
+                            read_timeout=CHUNK_READ_TIMEOUT)
     except socket.timeout:
         return None, "timeout"
     except (OSError, ValueError):            # refused, reset, closed, broken message
@@ -227,6 +246,7 @@ class _PeerState:
         self.dropped = False
         self.workers_alive = MAX_PENDING_PER_PEER
         self.last_have = 0.0
+        self.stopped_at = 0.0                   # when the last worker stopped (for REVIVE_COOLDOWN)
 
 
 class _Swarm:
@@ -248,6 +268,26 @@ class _Swarm:
                 return False
             self.peers[peer["peer_id"]] = _PeerState(peer)
             return True
+
+    def revive_peer(self, peer):
+        """A KNOWN peer is listed by the tracker again. If all its workers have
+        stopped (dropped, crashed) at least REVIVE_COOLDOWN seconds ago, reset
+        its failure state, take the address the tracker reports now, and
+        return the peer dict to start new workers with. Otherwise None.
+        Requiring zero live workers means a peer never has duplicate workers."""
+        with self.lock:
+            st = self.peers.get(peer["peer_id"])
+            if st is None or st.workers_alive > 0:
+                return None
+            if time.time() - st.stopped_at < REVIVE_COOLDOWN:
+                return None
+            st.peer = dict(st.peer, host=peer["host"], port=peer["port"])
+            st.fails = 0
+            st.backoff = BACKOFF_START
+            st.dropped = False
+            st.workers_alive = MAX_PENDING_PER_PEER
+            st.last_have = 0.0                  # the new workers ask HAVE first
+            return st.peer
 
     def start_workers(self, peer):
         """Start MAX_PENDING_PER_PEER (2) worker threads for a known peer."""
@@ -308,6 +348,7 @@ class _Swarm:
             st = self.peers[pid]
             st.workers_alive -= 1
             if st.workers_alive == 0:
+                st.stopped_at = time.time()
                 self.sched.remove_peer(pid)
 
     def active_workers(self):
@@ -336,32 +377,30 @@ def peer_worker(peer, worker_id, sched, entries, shared):
     pid = peer["peer_id"]
     stop = shared.stop
     algorithm = shared.algorithm
-    stuck_since = None
 
     try:
         sched.register_worker(worker_id, pid)
-        while not stop.is_set() and not sched.is_finished():
+        # Runs until EVERY chunk is done. Chunks that used up their attempts
+        # get another round later (retry_gave_up), so "nothing to do right
+        # now" is not a reason to quit. run_download stops us via shared.stop.
+        while not stop.is_set() and not sched.all_done():
             if shared.is_dropped(pid):
                 break
 
             if shared.have_due(pid):            # refresh what this peer holds
                 try:
-                    sched.update_peer(pid, get_have(peer))
+                    retried = sched.update_peer(pid, get_have(peer))
+                    if retried:                 # it holds chunks that were given up
+                        logger.log_event("CHUNKS_RETRIED", {"chunks": retried, "from": pid,
+                                                            "reason": "new source"})
                 except (OSError, ValueError, RuntimeError) as e:
                     if _handle_failure(shared, pid, f"HAVE failed: {e}"):
                         break
 
             n = sched.next_chunk(worker_id, pid)
             if n is None:                       # nothing for this peer right now
-                if sched.is_stuck():
-                    stuck_since = stuck_since or time.time()
-                    if time.time() - stuck_since > STUCK_GRACE:
-                        break                   # nobody holds what is still missing
-                else:
-                    stuck_since = None
                 stop.wait(0.1)
                 continue
-            stuck_since = None
 
             started = time.time()
             data, reason = fetch_chunk(peer, n)
@@ -370,7 +409,11 @@ def peer_worker(peer, worker_id, sched, entries, shared):
 
             if data is None:                    # failed: the chunk goes back to the list
                 logger.log_event("CHUNK_FAILED", {"chunk": n, "from": pid, "reason": reason})
-                sched.give_back(n, pid)
+                sched.give_back(n, pid, reason)
+                if reason == "not_found":
+                    # the peer answered correctly, it just lacks the chunk
+                    # (stale HAVE): neither the chunk nor the peer failed
+                    continue
                 if _handle_failure(shared, pid, reason):
                     break
                 continue
@@ -403,8 +446,11 @@ def verify_whole_file(path, manifest):
 
 
 def _discover(shared, refresh_peers, tracker_ok):
-    """Ask the tracker for peers and start workers for new ones that hold
-    chunks. Returns the new tracker_ok flag (so a failure is logged once)."""
+    """Ask the tracker for peers. Start workers for NEW peers that hold
+    chunks, and REVIVE known peers whose workers have all stopped (see
+    _Swarm.revive_peer). Given-up chunks a new peer holds get a new round as
+    soon as its first HAVE arrives (Scheduler.update_peer). Returns the new
+    tracker_ok flag (so a failure is logged once)."""
     try:
         peers = refresh_peers()
     except (OSError, ValueError, RuntimeError) as e:
@@ -412,10 +458,20 @@ def _discover(shared, refresh_peers, tracker_ok):
             logger.log_event("TRACKER_POLL_FAILED", {"reason": str(e)})
         return False
     for p in peers:
-        if p.get("chunks_held", 0) > 0 and shared.add_peer(p):
+        if p.get("chunks_held", 0) <= 0:
+            continue
+        if shared.add_peer(p):
             logger.log_event("PEER_ADDED", {"peer": p["peer_id"],
                                             "workers": MAX_PENDING_PER_PEER})
             shared.start_workers(p)
+        else:
+            revived = shared.revive_peer(p)
+            if revived is None:
+                continue
+            logger.log_event("PEER_REVIVED", {"peer": p["peer_id"], "host": revived["host"],
+                                              "port": revived["port"],
+                                              "workers": MAX_PENDING_PER_PEER})
+            shared.start_workers(revived)
     return True
 
 
@@ -431,7 +487,8 @@ def run_download(manifest, peers, peer_id, output_path=None, stop_event=None,
         output_path = os.path.join(ROOT, "data", _safe_peer_id(peer_id), FILE_NAME)
 
     drop_bad_chunks(manifest)                   # only verified chunks are resumed
-    sched = Scheduler(already_have=chunk_store.list_chunks())
+    sched = Scheduler(already_have=chunk_store.list_chunks(),
+                      strategy=CHUNK_STRATEGY, seed=peer_id)
     start_done, _ = sched.progress()
 
     usable = [p for p in peers if p.get("chunks_held", 0) > 0]
@@ -440,7 +497,10 @@ def run_download(manifest, peers, peer_id, output_path=None, stop_event=None,
         print("download failed: no peer holds any chunks")
         return False
 
-    shared = _Swarm(sched, manifest, stop_event)
+    # The workers get their OWN stop event: run_download sets it when it is
+    # finished for any reason. The caller's stop_event only means "cancel".
+    workers_stop = threading.Event()
+    shared = _Swarm(sched, manifest, workers_stop)
     logger.log_event("DOWNLOAD_START", {"sources": [p["peer_id"] for p in usable],
                                         "workers": len(usable) * MAX_PENDING_PER_PEER,
                                         "already_have": start_done})
@@ -452,32 +512,38 @@ def run_download(manifest, peers, peer_id, output_path=None, stop_event=None,
         if shared.add_peer(p):
             shared.start_workers(p)
 
-    # Main thread: watch progress, pick up new peers, wait for the workers.
+    # Main thread: watch progress, pick up new and returning peers, give
+    # given-up chunks a new round, and decide when to stop.
     last_poll = time.time()
     last_printed = start_done // 32
-    idle_deadline = None
+    last_done, last_progress = start_done, time.time()
     tracker_ok = True
-    while not stop_event.is_set() and not sched.is_finished():
+    fail_reason = None
+    while not stop_event.is_set() and not sched.all_done():
         now = time.time()
         if refresh_peers is not None and now - last_poll >= TRACKER_POLL_INTERVAL:
             last_poll = now
             tracker_ok = _discover(shared, refresh_peers, tracker_ok)
-        if shared.active_workers() == 0:        # nobody is downloading but work remains
-            if refresh_peers is None:
-                break
-            idle_deadline = idle_deadline or now + NO_PEER_GRACE
-            if now > idle_deadline:
-                break
-        else:
-            idle_deadline = None
+        retried = sched.retry_gave_up(GIVE_UP_COOLDOWN)
+        if retried:
+            logger.log_event("CHUNKS_RETRIED", {"chunks": retried, "reason": "cooldown"})
         done, total = sched.progress()
+        if done > last_done:
+            last_done, last_progress = done, now
+        if refresh_peers is None and shared.active_workers() == 0:
+            fail_reason = "no source left"      # nobody can be added without a tracker
+            break
+        if now - last_progress >= NO_PROGRESS_TIMEOUT:
+            fail_reason = f"no new chunk for {NO_PROGRESS_TIMEOUT:g} s"
+            break
         if done // 32 > last_printed:
             last_printed = done // 32
             print(f"  {done}/{total} chunks")
         stop_event.wait(0.2)
 
-    for t in list(shared.threads):              # workers stop on their own; never hang on cancel
-        t.join(timeout=REQUEST_TIMEOUT * 2 if stop_event.is_set() else None)
+    workers_stop.set()                          # finished, failed or cancelled: stop all workers
+    for t in list(shared.threads):              # never hang: a worker is at most in one request
+        t.join(timeout=REQUEST_TIMEOUT * 2)
     download_seconds = round(time.time() - download_started, 3)
     done, total = sched.progress()
 
@@ -487,9 +553,11 @@ def run_download(manifest, peers, peer_id, output_path=None, stop_event=None,
         return False
 
     if not sched.all_done():
-        logger.log_event("DOWNLOAD_FAILED", {"done": done, "failed": sched.failed_chunks(),
+        logger.log_event("DOWNLOAD_FAILED", {"done": done, "reason": fail_reason,
+                                             "failed": sched.failed_chunks(),
                                              "download_seconds": download_seconds})
-        print(f"download FAILED: {done}/{total} chunks. Gave up on: {sched.failed_chunks()}")
+        print(f"download FAILED: {done}/{total} chunks ({fail_reason}). "
+              f"Chunks given up in the last round: {sched.failed_chunks()}")
         return False
 
     chunk_store.assemble(output_path)

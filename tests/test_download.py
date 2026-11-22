@@ -119,14 +119,20 @@ def run_sampled(name, peers, **kw):
 
 
 class SimplePeer(threading.Thread):
-    """A tiny fake peer serving data/testfile.bin with scripted misbehaviour."""
-    def __init__(self, port, fail_first=0, hold=None, have_reply=None, corrupt=None):
+    """A tiny fake peer serving data/testfile.bin with scripted misbehaviour.
+    hold: chunk ids held, or a function returning them (holdings that change).
+    corrupt: chunk ids always sent corrupted. corrupt_times / not_found_times:
+    {chunk: n} = corrupt / answer not_found for the first n requests of it."""
+    def __init__(self, port, fail_first=0, hold=None, have_reply=None, corrupt=None,
+                 corrupt_times=None, not_found_times=None):
         super().__init__(daemon=True)
         self.s = socket.socket()
         self.s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.s.bind(("127.0.0.1", port)); self.s.listen(50)
         self.fail_first, self.hold = fail_first, hold if hold is not None else range(NUM_CHUNKS)
         self.have_reply, self.corrupt = have_reply, corrupt
+        self.corrupt_times = dict(corrupt_times or {})
+        self.not_found_times = dict(not_found_times or {})
         self.requests = 0
         self.lock = threading.Lock()
         self.f = open(os.path.join(DATA, "testfile.bin"), "rb")
@@ -137,19 +143,29 @@ class SimplePeer(threading.Thread):
     def serve(self, c):
         try:
             h, _ = M.receive_message(c)
+            hold = self.hold() if callable(self.hold) else self.hold
             if h["type"] == "HAVE":
                 M.send_message(c, {"type": "HAVE",
                                    "chunks": self.have_reply if self.have_reply is not None
-                                   else list(self.hold)})
+                                   else list(hold)})
             elif h["type"] == "REQUEST_CHUNK":
                 with self.lock:
                     self.requests += 1
                     fail = self.requests <= self.fail_first
                     n = h["chunk_id"]
                     self.f.seek(n * CHUNK_SIZE); data = self.f.read(CHUNK_SIZE)
+                    not_found = self.not_found_times.get(n, 0) > 0 or n not in hold
+                    if self.not_found_times.get(n, 0) > 0:
+                        self.not_found_times[n] -= 1
+                    bad = self.corrupt_times.get(n, 0) > 0
+                    if bad:
+                        self.corrupt_times[n] -= 1
                 if fail:
                     return                      # close without answering
-                if self.corrupt and n in self.corrupt:
+                if not_found:
+                    M.send_message(c, {"type": "ERROR", "reason": "not_found"})
+                    return
+                if bad or (self.corrupt and n in self.corrupt):
                     data = b"\x00" + data[1:]
                 M.send_message(c, {"type": "CHUNK", "chunk_id": n}, data)
         except Exception:
@@ -169,9 +185,50 @@ def expect_value_error(fn, *args):
 # keep the failure tests fast
 download.BACKOFF_START = 0.05
 download.BACKOFF_MAX = 0.2
-download.STUCK_GRACE = 1.0
 download.TRACKER_POLL_INTERVAL = 0.3
-download.NO_PEER_GRACE = 3.0
+download.REVIVE_COOLDOWN = 0.5
+download.GIVE_UP_COOLDOWN = 0.5
+download.NO_PROGRESS_TIMEOUT = 30.0
+
+
+def wait_for_event(base, name, kind, timeout=60, where=lambda d: True):
+    """Wait until the log of `name` has an event of type `kind` matching `where`."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            if any(where(e["d"]) for e in events(base, name, kind)):
+                return
+        except (OSError, ValueError):
+            pass                                # log file being written
+        time.sleep(0.1)
+    raise AssertionError(f"{name}: no {kind} event within {timeout} s")
+
+
+def run_in_thread(name, peers, **kw):
+    """Start a download in a background thread. Returns (thread, result, base, out)."""
+    base = new_peer(name)
+    out = os.path.join(base, "out.bin")
+    result = {}
+    def target():
+        result["ok"] = download.run_download(manifest, peers, name, out, **kw)
+    t = threading.Thread(target=target, daemon=True)
+    t.start()
+    return t, result, base, out
+
+
+def max_live_workers(prefix, stop, seen):
+    """Sampler: record the highest number of live worker threads of one peer."""
+    while not stop.is_set():
+        live = sum(1 for t in threading.enumerate() if t.name.startswith(prefix + "#"))
+        seen[0] = max(seen[0], live)
+        time.sleep(0.005)
+
+
+def assert_each_chunk_once(base, name):
+    """Every chunk was received (and so written) exactly once."""
+    got = [e["d"]["chunk"] for e in events(base, name, "CHUNK_RECEIVED")]
+    assert sorted(got) == list(range(NUM_CHUNKS)), \
+        f"{name}: {len(got)} receipts for {len(set(got))} distinct chunks"
 
 try:
     # ---- 1. one source: exactly two workers, correct file ------------------
@@ -238,7 +295,11 @@ try:
 
     # ---- 6. a peer dies mid-download: the other peer finishes the job ------
     start_seeder(19407, "--die-after", "60")
-    start_seeder(19408)
+    # The healthy seeder is slowed down a little so the download takes a few
+    # seconds after the crash: dropping the dead peer needs 3 failed requests,
+    # and each refused connection takes ~1-2 s on Windows. Without the delay
+    # the download sometimes finished first (flaky "dropped exactly once").
+    start_seeder(19408, "--delay", "0.05")
     ok, base, out = run("t6", [peer(19407), peer(19408)])
     assert ok and file_hash(out) == ORIGINAL_HASH
     dropped = [e for e in events(base, "t6", "PEER_DROPPED") if e["d"]["peer"] == "s19407"]
@@ -379,6 +440,185 @@ try:
     assert download.start_download(manifest, "127.0.0.1:19419", "t15", out) is True
     assert asked[0]["type"] == "GET_PEERS" and asked[0]["peer_id"] == "t15"
     print("TEST 15 OK: start_download via tracker (tuple and 'host:port', with and without stop_event)")
+
+    # ---- 16. C1: the only source dies, comes back with the SAME id ---------
+    start_seeder(19441, "--die-after", "40")
+    src = peer(19441)
+    sampler_stop, live = threading.Event(), [0]
+    sampler = threading.Thread(target=max_live_workers, args=("s19441", sampler_stop, live))
+    sampler.start()
+    t, result, base, out = run_in_thread("t16", [src], refresh_peers=lambda: [src])
+    try:
+        wait_for_event(base, "t16", "PEER_DROPPED", where=lambda d: d["peer"] == "s19441")
+        start_seeder(19441)                                  # same id, same address
+        t.join(120)
+    finally:
+        sampler_stop.set(); sampler.join()
+    assert result.get("ok") is True and file_hash(out) == ORIGINAL_HASH
+    revived = [e for e in events(base, "t16", "PEER_REVIVED") if e["d"]["peer"] == "s19441"]
+    assert revived, "returning peer was not revived"
+    assert [e["d"]["peer"] for e in events(base, "t16", "PEER_ADDED")] == [], "no duplicate peer entry"
+    assert live[0] <= 2, f"{live[0]} live workers for one peer (duplicates)"
+    assert_each_chunk_once(base, "t16")
+    print(f"TEST 16 OK: source died after 40 chunks, returned with the same id, revived "
+          f"{len(revived)}x, never more than 2 workers, every chunk written once")
+
+    # ---- 17. C1: a returning peer is used at its NEW address ---------------
+    start_seeder(19442, "--die-after", "40")
+    where = {"port": 19442}
+    mover = lambda: {"peer_id": "mover", "host": "127.0.0.1", "port": where["port"],
+                     "chunks_held": NUM_CHUNKS}
+    # The fake tracker lists the peer only while it has an address, like the real
+    # tracker after marking it dead. (If it were still listed at the OLD address,
+    # it could be revived there first, and as the only source it needs ~20 s of
+    # failures before it is dropped again: slow, but not what this test checks.)
+    refresh17 = lambda: [mover()] if where["port"] else []
+    t, result, base, out = run_in_thread("t17", [mover()], refresh_peers=refresh17)
+    wait_for_event(base, "t17", "PEER_DROPPED", where=lambda d: d["peer"] == "mover")
+    where["port"] = None                                     # dead: not listed (REVIVE_COOLDOWN > poll wait)
+    start_seeder(19443)
+    where["port"] = 19443                                    # registered again, at the new port
+    t.join(120)
+    assert result.get("ok") is True and file_hash(out) == ORIGINAL_HASH
+    revived_ports = [e["d"]["port"] for e in events(base, "t17", "PEER_REVIVED")]
+    assert revived_ports and set(revived_ports) == {19443}, revived_ports
+    assert_each_chunk_once(base, "t17")
+    print("TEST 17 OK: peer returned on a new port, revived with the address the tracker reports")
+
+    # ---- 18. C2: a chunk fails all its attempts, then succeeds -------------
+    from common.settings import MAX_RETRIES
+    flaky5 = SimplePeer(19444, corrupt_times={5: MAX_RETRIES + 1}); flaky5.start()
+    ok, base, out = run("t18", [peer(19444)])
+    assert ok and file_hash(out) == ORIGINAL_HASH
+    fails5 = [e for e in events(base, "t18", "CHUNK_FAILED") if e["d"]["chunk"] == 5]
+    assert len(fails5) == MAX_RETRIES + 1 and all(e["d"]["reason"] == "hash_mismatch" for e in fails5)
+    assert any(5 in e["d"]["chunks"] and e["d"]["reason"] == "cooldown"
+               for e in events(base, "t18", "CHUNKS_RETRIED"))
+    assert_each_chunk_once(base, "t18")
+    print(f"TEST 18 OK: chunk 5 failed {MAX_RETRIES + 1}x (one more than a round), "
+          f"got a new round after the cooldown, then succeeded")
+
+    # ---- 19. C2: a given-up chunk is fetched from a source that appears LATER
+    download.GIVE_UP_COOLDOWN = 3600                         # only a NEW source can save chunk 5
+    bad5 = SimplePeer(19445, corrupt={5}); bad5.start()
+    good = SimplePeer(19446); good.start()
+    gave_up = threading.Event()
+    def refresh19():
+        return [peer(19445)] + ([peer(19446)] if gave_up.is_set() else [])
+    t, result, base, out = run_in_thread("t19", [peer(19445)], refresh_peers=refresh19)
+    try:
+        wait_for_event(base, "t19", "CHUNK_FAILED",
+                       where=lambda d: d["chunk"] == 5 and len([e for e in events(base, "t19", "CHUNK_FAILED")
+                                                                if e["d"]["chunk"] == 5]) >= MAX_RETRIES)
+        gave_up.set()                                        # healthy peer appears only now
+        t.join(120)
+    finally:
+        download.GIVE_UP_COOLDOWN = 0.5
+    assert result.get("ok") is True and file_hash(out) == ORIGINAL_HASH
+    got5 = [e["d"]["from"] for e in events(base, "t19", "CHUNK_RECEIVED") if e["d"]["chunk"] == 5]
+    assert got5 == ["s19446"], got5
+    assert any(5 in e["d"]["chunks"] and e["d"]["reason"] == "new source"
+               for e in events(base, "t19", "CHUNKS_RETRIED"))
+    assert_each_chunk_once(base, "t19")
+    print("TEST 19 OK: chunk 5 used all attempts on a corrupting peer, then came from a peer that joined later")
+
+    # ---- 20. C2: stale HAVE ("not_found") does not use up attempts ---------
+    stale = SimplePeer(19447, not_found_times={9: MAX_RETRIES + 2}); stale.start()
+    ok, base, out = run("t20", [peer(19447)])
+    assert ok and file_hash(out) == ORIGINAL_HASH
+    nf = [e for e in events(base, "t20", "CHUNK_FAILED") if e["d"]["reason"] == "not_found"]
+    assert len(nf) == MAX_RETRIES + 2
+    assert not events(base, "t20", "CHUNKS_RETRIED"), "not_found must not exhaust a chunk"
+    assert not events(base, "t20", "PEER_BACKOFF") and not events(base, "t20", "PEER_DROPPED")
+    assert_each_chunk_once(base, "t20")
+    print(f"TEST 20 OK: {MAX_RETRIES + 2} not_found replies for one chunk: no attempt used, no peer penalty")
+
+    # ---- 21. C2: a chunk NO source can deliver still ends, in bounded time -
+    download.NO_PROGRESS_TIMEOUT = 4.0
+    broken = SimplePeer(19448, corrupt={5}); broken.start()
+    t0 = time.time()
+    ok, base, out = run("t21", [peer(19448)], refresh_peers=lambda: [peer(19448)])
+    elapsed = time.time() - t0
+    download.NO_PROGRESS_TIMEOUT = 30.0
+    assert ok is False and elapsed < 30, elapsed
+    failed = events(base, "t21", "DOWNLOAD_FAILED")[-1]["d"]
+    assert "no new chunk" in failed["reason"] and failed["done"] == NUM_CHUNKS - 1, failed
+    tries5 = len([e for e in events(base, "t21", "CHUNK_FAILED") if e["d"]["chunk"] == 5])
+    rounds = elapsed / download.GIVE_UP_COOLDOWN + 2
+    assert MAX_RETRIES <= tries5 <= MAX_RETRIES * rounds, (tries5, rounds)
+    assert not os.path.exists(out)
+    print(f"TEST 21 OK: undeliverable chunk -> clear failure after {elapsed:.1f} s, "
+          f"{tries5} attempts (bounded by rounds, no tight loop)")
+
+    # ---- 22. C1: a known peer that holds nothing yet is used once it has chunks
+    first_half = SimplePeer(19449, hold=range(128)); first_half.start()
+    t22 = time.time()
+    late_half = SimplePeer(19450, hold=lambda: range(128, NUM_CHUNKS) if time.time() - t22 > 3 else [])
+    late_half.start()
+    ok, base, out = run("t22", [peer(19449, 128), peer(19450, 128)])
+    assert ok and file_hash(out) == ORIGINAL_HASH
+    from_late = {e["d"]["chunk"] for e in events(base, "t22", "CHUNK_RECEIVED") if e["d"]["from"] == "s19450"}
+    assert from_late == set(range(128, NUM_CHUNKS))
+    assert_each_chunk_once(base, "t22")
+    print("TEST 22 OK: peer with no chunks at first kept its workers and served its half once it had it")
+
+    # ---- 23. N3: connect timeout 3 s, but a pause inside a chunk reply is not fatal
+    import struct
+    with open(os.path.join(DATA, "testfile.bin"), "rb") as f:
+        chunk0 = f.read(CHUNK_SIZE)
+    def scripted_peer(port, pause=None, answer=True):
+        """Answers one REQUEST_CHUNK for chunk 0: half the reply, `pause` s, the rest.
+        answer=False: accept the request but never reply."""
+        s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("127.0.0.1", port)); s.listen(5)
+        def serve():
+            c, _ = s.accept()
+            try:
+                M.receive_message(c)
+                if not answer:
+                    time.sleep(download.CHUNK_READ_TIMEOUT + 5)
+                    return
+                head = json.dumps({"type": "CHUNK", "chunk_id": 0, "data_length": CHUNK_SIZE}).encode()
+                frame = struct.pack("!I", len(head)) + head + chunk0
+                c.sendall(frame[:len(frame) // 2]); time.sleep(pause); c.sendall(frame[len(frame) // 2:])
+                time.sleep(0.5)
+            except OSError:
+                pass
+            finally:
+                c.close(); s.close()
+        threading.Thread(target=serve, daemon=True).start()
+    # a 5 s pause mid-chunk (longer than REQUEST_TIMEOUT, shorter than CHUNK_READ_TIMEOUT)
+    scripted_peer(19451, pause=5)
+    t0 = time.time()
+    data, reason = download.fetch_chunk(peer(19451), 0)
+    assert data == chunk0 and reason is None, reason
+    assert 4.5 < time.time() - t0 < download.CHUNK_READ_TIMEOUT
+    # a peer that accepts but never answers is still given up on, after CHUNK_READ_TIMEOUT
+    scripted_peer(19452, answer=False)
+    t0 = time.time()
+    data, reason = download.fetch_chunk(peer(19452), 0)
+    silent = time.time() - t0
+    assert data is None and reason == "timeout", reason
+    assert download.CHUNK_READ_TIMEOUT - 0.5 <= silent <= download.CHUNK_READ_TIMEOUT + 2, silent
+    # nothing listening: fails fast (refused), the connect timeout is unchanged
+    t0 = time.time()
+    data, reason = download.fetch_chunk(peer(19453), 0)
+    refused = time.time() - t0
+    assert data is None and reason in ("connection_error", "timeout")
+    assert refused <= download.REQUEST_TIMEOUT + 1.5, refused
+    # HAVE (and tracker requests) keep the short REQUEST_TIMEOUT for every read
+    hold = socket.socket(); hold.bind(("127.0.0.1", 19454)); hold.listen(5)   # accepts, never replies
+    t0 = time.time()
+    try:
+        download.get_have(peer(19454))
+        raise AssertionError("HAVE from a silent peer should time out")
+    except socket.timeout:
+        pass
+    have_wait = time.time() - t0
+    hold.close()
+    assert have_wait <= download.REQUEST_TIMEOUT + 1, have_wait
+    print(f"TEST 23 OK: 5 s pause mid-chunk tolerated; silent peer timed out after {silent:.1f} s; "
+          f"closed port failed in {refused:.1f} s; HAVE still times out after {have_wait:.1f} s")
 
     print("ALL DOWNLOAD TESTS PASSED")
 

@@ -15,19 +15,33 @@ A chunk is always in exactly one place:
     pending      still to download
     in progress  handed to a worker, waiting for the reply
     done         received, hash checked and saved
-    gave up      failed MAX_RETRIES times (timeouts and bad hashes both count)
+    gave up      failed MAX_RETRIES times in this round (timeouts and bad
+                 hashes count; "not_found" does not). NOT final: it gets a
+                 new round when a peer that has not failed it reports it in
+                 HAVE (update_peer), or after a cooldown (retry_gave_up).
 
 How download.py uses it (one loop per worker):
 
-    sched.update_peer(peer_id, have_list)        # after every HAVE reply
+    sched.update_peer(peer_id, have_list)        # after every HAVE reply (may revive given-up chunks)
     n = sched.next_chunk(worker_id, peer_id)     # None = nothing for this peer now
     sched.mark_done(n)                           # saved and hash checked
-    sched.give_back(n, peer_id)                  # request failed
+    sched.give_back(n, peer_id, reason)          # request failed
     sched.release_worker(worker_id)              # worker exits: frees its chunk
     sched.remove_peer(peer_id)                   # peer is dead / has no workers left
+    sched.retry_gave_up(min_age)                 # main loop: give gave-up chunks another round
+
+Order strategies:
+    in_order   lowest id first
+    rarest     fewest known holders first (ties keep list order)
+    random     a fixed shuffled order per downloader (seeded, reproducible).
+               Different downloaders then hold DIFFERENT chunks early on and
+               can serve each other; with in_order they all hold the same
+               prefix and only the seeder is useful.
 """
 
+import random
 import threading
+import time
 
 from common.settings import MAX_RETRIES, NUM_CHUNKS
 
@@ -38,28 +52,46 @@ def _valid_id(n):
 
 
 class Scheduler:
-    def __init__(self, already_have=(), strategy="in_order"):
+    def __init__(self, already_have=(), strategy="in_order", seed=None):
         """already_have: chunk ids we hold already (resume after a restart);
         invalid ids are ignored.
-        strategy: "in_order" (lowest id first) or "rarest" (rarest-first)."""
-        if strategy not in ("in_order", "rarest"):
-            raise ValueError("strategy must be 'in_order' or 'rarest'")
+        strategy: "in_order", "rarest" or "random" (see the module docstring).
+        seed: for "random"; the same seed always gives the same order (use
+        the downloader's peer id so each peer has its own, repeatable order)."""
+        if strategy not in ("in_order", "rarest", "random"):
+            raise ValueError("strategy must be 'in_order', 'rarest' or 'random'")
         self._strategy = strategy
         self._lock = threading.Lock()
         self._done = {n for n in already_have if _valid_id(n)}
         self._pending = [n for n in range(NUM_CHUNKS) if n not in self._done]
+        if strategy == "random":
+            # shuffled once; after that "random" works exactly like in_order
+            random.Random(seed).shuffle(self._pending)
         self._in_progress = {}     # chunk id -> WORKER id working on it
         self._worker_peer = {}     # worker id -> real peer id
-        self._attempts = {}        # chunk id -> how many times it was handed out
+        self._attempts = {}        # chunk id -> attempts in the current round
         self._failed_peers = {}    # chunk id -> set of REAL peer ids that failed it
-        self._gave_up = set()
+        self._gave_up = {}         # chunk id -> time.monotonic() when it was given up
         self._peer_has = {}        # real peer id -> set of chunk ids it holds (HAVE)
 
     # ------------------------------------------------------------ peers
     def update_peer(self, peer_id, chunk_ids):
-        """Store what this peer holds. Call after every HAVE reply."""
+        """Store what this peer holds. Call after every HAVE reply.
+
+        A given-up chunk that this peer holds and has NOT failed gets a new
+        round at once (a new source appeared). Its failure history is kept,
+        so the peers that failed it are only used again if nobody else can
+        serve it. Returns the chunk ids that were put back in pending."""
         with self._lock:
-            self._peer_has[peer_id] = {n for n in chunk_ids if _valid_id(n)}
+            has = {n for n in chunk_ids if _valid_id(n)}
+            self._peer_has[peer_id] = has
+            moved = sorted(n for n in self._gave_up
+                           if n in has and peer_id not in self._failed_peers.get(n, ()))
+            for n in reversed(moved):
+                del self._gave_up[n]
+                self._attempts[n] = 0
+                self._pending.insert(0, n)
+            return moved
 
     def remove_peer(self, peer_id):
         """Forget a dead peer (no more chunks are handed to it). It does NOT
@@ -127,25 +159,54 @@ class Scheduler:
             self._in_progress.pop(n, None)
             if n in self._pending:
                 self._pending.remove(n)
+            self._gave_up.pop(n, None)
             self._done.add(n)
 
-    def give_back(self, n, peer_id=None):
+    def give_back(self, n, peer_id=None, reason=None):
         """A request for chunk n failed (timeout, connection error, bad hash).
         peer_id is the REAL peer that failed it. Returns True if the chunk went
         back to the pending list (retries go to the front), False if it has
-        used all MAX_RETRIES attempts and was given up, or if n was not in
-        progress."""
+        used all MAX_RETRIES attempts of this round and was given up (see
+        retry_gave_up), or if n was not in progress.
+
+        reason "not_found": the peer simply does not have the chunk (its HAVE
+        list was out of date). That is not a failed attempt: the attempt is
+        not counted, the chunk is removed from that peer's holdings until its
+        next HAVE reply, and the chunk goes back to pending."""
         with self._lock:
             if n not in self._in_progress:
                 return False
             del self._in_progress[n]
+            if reason == "not_found" and peer_id is not None:
+                self._attempts[n] = max(0, self._attempts.get(n, 1) - 1)
+                self._peer_has.get(peer_id, set()).discard(n)
+                self._pending.insert(0, n)
+                return True
             if peer_id is not None:
                 self._failed_peers.setdefault(n, set()).add(peer_id)
             if self._attempts.get(n, 0) >= MAX_RETRIES:
-                self._gave_up.add(n)
+                self._gave_up[n] = time.monotonic()
                 return False
             self._pending.insert(0, n)
             return True
+
+    def retry_gave_up(self, min_age=0.0):
+        """Give chunks that were given up a new round: back to the front of
+        pending with a fresh MAX_RETRIES attempts and no failure history.
+        Only chunks given up at least min_age seconds ago are moved, so a
+        chunk nobody can serve is retried at most MAX_RETRIES times per
+        min_age seconds (no tight loop). Done chunks are never touched.
+        Returns the chunk ids moved back."""
+        with self._lock:
+            now = time.monotonic()
+            moved = sorted(n for n, since in self._gave_up.items()
+                           if now - since >= min_age and n not in self._done)
+            for n in reversed(moved):           # keep them in ascending order at the front
+                del self._gave_up[n]
+                self._attempts[n] = 0
+                self._failed_peers.pop(n, None)
+                self._pending.insert(0, n)
+            return moved
 
     def release_worker(self, worker_id):
         """A worker is exiting (finished, cancelled, crashed or its peer was
@@ -385,5 +446,105 @@ if __name__ == "__main__":
     assert st["pending"] == 0 and st["in_progress"] == 0
     assert st["done"] + st["gave_up"] == N, st
     assert max(s._attempts.values()) <= MAX_RETRIES
+
+    # --- "random": a fixed, seeded permutation per downloader
+    a1 = Scheduler(strategy="random", seed="peer2")._pending
+    a2 = Scheduler(strategy="random", seed="peer2")._pending
+    b = Scheduler(strategy="random", seed="peer3")._pending
+    assert a1 == a2, "same seed must give the same order (reproducible runs)"
+    assert a1 != b, "different peers must get different orders"
+    assert sorted(a1) == list(ALL) and a1 != list(ALL), "a real permutation of all chunks"
+    s = Scheduler(already_have=[0, 1, 2], strategy="random", seed="x")
+    assert sorted(s._pending) == list(range(3, N))       # resume: held chunks skipped
+    s.update_peer("A", ALL); s.update_peer("B", ALL)
+    expected_first = s._pending[0]
+    first = s.next_chunk("A#0", "A")
+    assert first == expected_first                       # follows the shuffled order
+    s.give_back(first, "A")
+    assert s.next_chunk("B#0", "B") == first             # retries still go first, to another peer
+    s = Scheduler(strategy="random", seed="y")
+    s.update_peer("A", [7, 9]); s.update_peer("B", [9])
+    got = {s.next_chunk("A#0", "A"), s.next_chunk("A#1", "A")}
+    assert got == {7, 9} and s.next_chunk("B#0", "B") is None  # ownership: never handed out twice
+
+    # --- "not_found" (stale HAVE) does not use up attempts
+    s = one_left("A", "B")
+    for _ in range(MAX_RETRIES + 2):
+        assert s.next_chunk("A#0", "A") == 0
+        assert s.give_back(0, "A", reason="not_found") is True
+        assert s.next_chunk("A#0", "A") is None          # A no longer claims chunk 0...
+        s.update_peer("A", [0])                          # ...until its next HAVE reply
+    assert s.failed_chunks() == [] and s._attempts[0] == 0
+    assert s.next_chunk("B#0", "B") == 0                 # B is still a source
+
+    # --- gave up is not final: retry_gave_up gives a fresh round
+    s = one_left("A")
+    for _ in range(MAX_RETRIES):
+        assert s.next_chunk("A#0", "A") == 0
+        s.give_back(0, "A")
+    assert s.failed_chunks() == [0] and s.next_chunk("A#0", "A") is None
+    assert s.retry_gave_up(min_age=3600) == []           # too recent: stays given up
+    assert s.retry_gave_up(min_age=0) == [0]
+    assert s.failed_chunks() == [] and 0 in s._pending and s._attempts[0] == 0
+    for attempt in range(1, MAX_RETRIES + 1):            # a full new round of attempts
+        assert s.next_chunk("A#0", "A") == 0, attempt
+        assert s.give_back(0, "A") is (attempt < MAX_RETRIES)
+    s.mark_done(0)                                       # e.g. a late reply arrived anyway
+    assert s.failed_chunks() == [] and s.all_done()
+    assert s.retry_gave_up(0) == []                      # done chunks are never re-queued
+    assert s.progress() == (N, N)
+
+    # --- a NEW holder revives a given-up chunk at once; the failing peer does not
+    s = one_left("A")
+    for _ in range(MAX_RETRIES):
+        s.next_chunk("A#0", "A"); s.give_back(0, "A")
+    assert s.failed_chunks() == [0]
+    assert s.update_peer("A", [0]) == []                 # A failed it: no new round from A's HAVE
+    assert s.update_peer("C", [5]) == []                 # C does not hold it
+    assert s.update_peer("B", [0]) == [0]                # B holds it and never failed it
+    assert s.next_chunk("A#0", "A") is None              # A is skipped while B can serve it
+    assert s.next_chunk("B#0", "B") == 0
+    s.mark_done(0)
+    assert s.all_done() and s.update_peer("D", [0]) == []
+
+    # --- many workers with "random" + retry rounds: never handed out twice,
+    #     attempts bounded per round, nothing lost
+    s = Scheduler(strategy="random", seed="stress")
+    for p in peers:
+        s.update_peer(p, ALL)
+    active, errors = set(), []
+    rng = random.Random(2)
+    def worker_r(pid, slot):
+        wid = f"{pid}#{slot}"
+        try:
+            while not s.all_done():
+                s.retry_gave_up(0)
+                n = s.next_chunk(wid, pid)
+                if n is None:
+                    time.sleep(0.001)
+                    continue
+                with guard:
+                    if n in active:
+                        errors.append(f"chunk {n} handed out twice")
+                    active.add(n)
+                time.sleep(0.0002)
+                ok = rng.random() > 0.3                  # 30% of requests fail
+                with guard:
+                    active.discard(n)
+                s.mark_done(n) if ok else s.give_back(n, pid)
+                with s._lock:                            # read internals under the scheduler's lock
+                    worst = max(s._attempts.values(), default=0)
+                if worst > MAX_RETRIES:
+                    with guard:
+                        errors.append("more than MAX_RETRIES attempts in one round")
+        finally:
+            s.release_worker(wid)
+    threads = [threading.Thread(target=worker_r, args=(p, k)) for p in peers for k in (0, 1)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors, errors[:3]
+    assert s.all_done() and s.failed_chunks() == [] and s.status()["in_progress"] == 0
 
     print("scheduler OK")

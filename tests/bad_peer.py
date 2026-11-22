@@ -1,5 +1,7 @@
 
 import argparse
+import ipaddress
+import os
 import random
 import socket
 import socketserver
@@ -44,6 +46,11 @@ MANIFEST_PATH = DATA_DIR / "manifest.json"
 PEER_ID = "bad_peer"
 PEER_PORT = 9103
 
+# LAN IP other peers should use to reach this peer (REGISTER advertise_host).
+# None: not sent, and the tracker uses the connection's source address, which
+# is NOT reachable from other laptops when the tracker runs in Docker.
+ADVERTISE_HOST = None
+
 CORRUPT_SET = set()
 
 stop_event = threading.Event()
@@ -53,13 +60,20 @@ stop_event = threading.Event()
 # Command-Line Arguments
 # --------------------------------------------------
 
-def parse_args():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description="Peer that deliberately corrupts selected chunks."
     )
 
     parser.add_argument("--id", default="bad_peer")
     parser.add_argument("--port", type=int, default=9103)
+
+    parser.add_argument(
+        "--advertise-host",
+        default=(os.environ.get("PEER_HOST") or "").strip() or None,
+        help="IP address other peers use to reach this peer "
+             "(default: the PEER_HOST environment variable; not sent if unset)."
+    )
 
     parser.add_argument(
         "--corrupt-rate",
@@ -70,7 +84,16 @@ def parse_args():
 
     parser.add_argument("--seed", type=int, default=42)
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+
+    if args.advertise_host is not None:
+        try:
+            args.advertise_host = str(ipaddress.ip_address(args.advertise_host.strip()))
+        except ValueError:
+            parser.error(
+                f"--advertise-host / PEER_HOST {args.advertise_host!r} "
+                "is not a valid IP address"
+            )
 
     if not 0 <= args.corrupt_rate <= 1:
         parser.error("--corrupt-rate must be between 0.0 and 1.0")
@@ -96,6 +119,10 @@ def register_with_tracker():
         "is_seed": True,
     }
 
+    # Sent only when configured, exactly like peer.py.
+    if ADVERTISE_HOST:
+        message["advertise_host"] = ADVERTISE_HOST
+
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.settimeout(REQUEST_TIMEOUT)
@@ -106,8 +133,12 @@ def register_with_tracker():
             response, _ = receive_message(sock)
 
             if response.get("type") != REGISTER_ACK:
+                hint = ""
+                if response.get("reason") == "bad_request" and ADVERTISE_HOST:
+                    hint = (f" (advertised address {ADVERTISE_HOST} was refused; "
+                            f"use this laptop's private LAN IP)")
                 raise RuntimeError(
-                    f"Registration rejected: {response}"
+                    f"Registration rejected: {response}{hint}"
                 )
 
         print(f"[BAD PEER] Registered as seed: {PEER_ID}")
@@ -255,12 +286,13 @@ class BadPeerServer(socketserver.ThreadingTCPServer):
 # --------------------------------------------------
 
 def main():
-    global PEER_ID, PEER_PORT, CORRUPT_SET
+    global PEER_ID, PEER_PORT, CORRUPT_SET, ADVERTISE_HOST
 
     args = parse_args()
 
     PEER_ID = args.id
     PEER_PORT = args.port
+    ADVERTISE_HOST = args.advertise_host
 
     if not FILE_PATH.exists():
         raise FileNotFoundError(
@@ -291,6 +323,7 @@ def main():
     print("\n========== BAD PEER ==========")
     print(f"Peer ID:       {PEER_ID}")
     print(f"Port:          {PEER_PORT}")
+    print(f"Advertised IP: {ADVERTISE_HOST or 'not set (tracker uses the connection source address)'}")
     print(f"Corrupt rate:  {args.corrupt_rate:.0%}")
     print(f"Random seed:   {args.seed}")
     print(f"Corrupt chunks ({len(CORRUPT_SET)}): {sorted(CORRUPT_SET)}")

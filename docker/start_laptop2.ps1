@@ -2,12 +2,17 @@
 # docker/start_laptop2.ps1
 # Laptop 2: Peer 3 and Peer 4 (downloaders).
 # Tracker runs on Laptop 1.
+#
+# By default both peers keep their saved chunks and resume.
+# Add -Fresh to delete their saved chunks and manifests first.
 
 param(
     [Parameter(Mandatory = $true)]
     [string]$TrackerIP,
 
-    [string]$LanIP
+    [string]$LanIP,
+
+    [switch]$Fresh
 )
 
 $ErrorActionPreference = "Stop"
@@ -68,7 +73,8 @@ Start-PeerContainer `
     -PeerID "peer3" `
     -Port 9101 `
     -TrackerIP $TrackerIP `
-    -LanIP $LanIP
+    -LanIP $LanIP `
+    -Fresh:$Fresh
 
 # Start peer4 as a downloader.
 Start-PeerContainer `
@@ -76,7 +82,8 @@ Start-PeerContainer `
     -PeerID "peer4" `
     -Port 9102 `
     -TrackerIP $TrackerIP `
-    -LanIP $LanIP
+    -LanIP $LanIP `
+    -Fresh:$Fresh
 
 # Display deployment information.
 Show-DeploymentInfo `

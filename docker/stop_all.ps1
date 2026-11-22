@@ -4,6 +4,9 @@
 
 $ErrorActionPreference = "Stop"
 
+# Shared helpers (Export-ContainerLog, $LogDir).
+. (Join-Path $PSScriptRoot "start_common.ps1")
+
 Write-Host "`nStopping P2P containers..." -ForegroundColor Cyan
 
 $old = $ErrorActionPreference
@@ -25,6 +28,12 @@ try {
         Write-Host "No P2P containers found." -ForegroundColor Green
     }
     else {
+        # Save each container's console output (e.g. the tracker's) to
+        # logs/ first. A failed export is only a warning: cleanup goes on.
+        foreach ($name in $names) {
+            Export-ContainerLog -Name $name.Trim()
+        }
+
         docker rm -f @names 2>&1 | Out-Null
 
         if ($LASTEXITCODE -ne 0) {

@@ -177,6 +177,22 @@ A peer is considered inactive after its heartbeat timeout expires.
 
 The downloader should try another peer when possible. If all attempts fail, the chunk should return to the pending queue rather than immediately terminating the entire download.
 
+### Download Recovery and Chunk Ordering
+
+| Setting (in `peer/download.py`) | Value | Purpose |
+|---|---:|---|
+| NO_PROGRESS_TIMEOUT | 120 seconds | A download fails after this long without verified chunk progress |
+| CHUNK_READ_TIMEOUT | 10 seconds | Longest pause allowed between socket reads while a chunk is received. Connecting still uses `REQUEST_TIMEOUT` (3 s), as do `HAVE` and tracker requests |
+| DISCOVERY_TIMEOUT (in `peer/peer.py`) | None | A downloader started before any seeder waits until a peer with chunks appears, instead of giving up. It logs `WAITING_FOR_PEERS` every 10 s |
+
+- The timer resets **only** when the number of verified, saved chunks increases.
+- Tracker polls, `HAVE` messages, peer discovery or revival, and failed requests do **not** reset it.
+- A download therefore fails 120 seconds after its last verified chunk if no further chunk arrives.
+- For S2, keep the planned seeder outage **below about 100 seconds**. A returning peer needs a few seconds (tracker poll plus revival cooldown) before chunks flow again.
+- The timeout is a code constant, not a Docker environment variable or command-line option. Changing it means editing `peer/download.py` and rebuilding the Docker image on every laptop.
+
+Chunks are requested in a random order that is **deterministic per peer ID**. Each downloader shuffles its chunk list once, seeded with its peer ID, so different downloaders hold different chunks early on and can serve each other. Repeated runs with the same peer IDs reuse the same chunk orders. Network and thread timing can still vary between runs.
+
 ### Network Experiment Configuration
 
 | Setting | Values |
@@ -609,6 +625,14 @@ The intended dashboard refresh interval is once per second.
 
 ## 7. Experiments
 
+### Before Running S1–S4
+
+- Keep all participating laptops plugged into power.
+- Set Windows **Sleep** to **Never** for the duration of the experiments.
+- The display does not need to stay on; it can turn off independently.
+
+Modern Standby can pause or throttle peer processes. That distorts timing measurements and can trigger the 120-second no-progress timeout (`NO_PROGRESS_TIMEOUT`).
+
 ### S1: Parallel Downloading
 
 Measure the effect of increasing the number of download sources.
@@ -633,6 +657,8 @@ Verify that:
 - The downloader retries the chunk.
 - A correct copy can be obtained from another peer when available.
 
+Run the bad peer on Laptop 1 with `PEER_HOST` set to Laptop 1's LAN IP and port 9103 open (see [Bad Peer (Corruption Testing)](#bad-peer-corruption-testing)). Without a good source, a download does not retry forever: it fails after `NO_PROGRESS_TIMEOUT` (120 s) without verified progress.
+
 ### S2: Peer Failure
 
 Stop a peer during a download.
@@ -640,6 +666,8 @@ Stop a peer during a download.
 Verify that the downloader can recover and obtain missing chunks from other peers.
 
 Measure the recovery time.
+
+Keep a planned seeder outage below about 100 seconds; downloads fail after 120 seconds without chunk progress (see [Download Recovery and Chunk Ordering](#download-recovery-and-chunk-ordering)).
 
 ### S3: Network Conditions
 
@@ -1091,6 +1119,7 @@ Extended the tracker integration tests in `tests/dummy_peer.py` to verify:
 - Uses a fixed random seed (`42` by default), making corruption reproducible.
 - Flips one bit in the first byte of each selected chunk.
 - Supports configurable peer ID, port, corruption rate, and random seed.
+- Can advertise a reachable LAN IP to the tracker (`--advertise-host`, default: the `PEER_HOST` environment variable), like `peer.py`.
 
 **Run:**
 
@@ -1106,22 +1135,33 @@ To customize corruption:
 python -m tests.bad_peer --corrupt-rate 0.2 --seed 42
 ```
 
+**Multi-laptop (S4) setup:** run the bad peer on **Laptop 1**, directly on the host (not in Docker). It reads `data\testfile.bin` and `data\manifest.json`, which only Laptop 1 has. It must advertise Laptop 1's LAN IP. Otherwise the tracker records the connection's source address, which, with the tracker in Docker, is not reachable from the other laptops. From the project root:
+
+```powershell
+$env:TRACKER_HOST = "LAPTOP1_IP"
+$env:PEER_HOST    = "LAPTOP1_IP"     # or: --advertise-host LAPTOP1_IP
+python -m tests.bad_peer --port 9103 --corrupt-rate 0.2 --seed 42
+```
+
+Allow inbound TCP port **9103** through Laptop 1's firewall (see the port table under Docker Deployment). Check `http://LAPTOP1_IP:9001/status`: `bad_peer` must be listed with host `LAPTOP1_IP` and port `9103`. If `PEER_HOST` is not a valid IP address, the bad peer stops with an error. If the tracker refuses the address (for example a public IP), registration fails with a hint.
+
+The bad peer does not re-register after a tracker restart. Restart it if the tracker was restarted.
+
 **Default configuration:**
 - Peer ID: `bad_peer`
 - Port: `9103`
+- Advertised IP: `PEER_HOST`, or not sent if unset
 - Corruption rate: `20%`
 - Random seed: `42`
 - Expected corrupted chunks: `51 out of 256`
 
-**Integration testing:**
+**Expected behaviour:**
 
-The bad peer is intended for testing downloader integrity verification and retry behaviour.
+The bad peer tests downloader integrity verification and retry behaviour:
+1. **With a good seeder available:** every corrupted chunk fails SHA-256 verification (`CHUNK_FAILED` with reason `hash_mismatch`), is rejected, and is fetched again, preferably from a peer that has not failed it. The download completes with the correct whole-file hash.
+2. **With only the bad peer available:** the always-corrupted chunks never verify. Each such chunk gets `MAX_RETRIES` (3) attempts per round and a new round every `GIVE_UP_COOLDOWN` (10 s), so there is no tight retry loop. The download fails with reason `no new chunk for 120 s` once `NO_PROGRESS_TIMEOUT` passes without a verified chunk. Every clean chunk is still downloaded and kept.
 
-Two scenarios will be tested during integration:
-1. With a good seeder available, the downloader should obtain valid chunks and complete the file with the correct SHA-256 hash.
-2. With only the bad peer available, corrupted chunks should fail hash verification and eventually exhaust the configured retry attempts without causing an infinite retry loop.
-
-Full corruption and recovery testing is deferred until the downloader implementation is integrated.
+The bad peer is not banned permanently. If it is dropped after repeated failures, it can be revived like any returning peer and keeps being tested.
 
 ---
 ### Network Monitoring Dashboard
@@ -1274,6 +1314,7 @@ Required inbound ports:
 | Laptop 1 | 9000 | Tracker TCP communication |
 | Laptop 1 | 9001 | Tracker HTTP status API |
 | Laptop 1 | 9101, 9102 | Peer 1 and Peer 2 |
+| Laptop 1 | 9103 | Bad peer (`tests/bad_peer.py`, S4 only) |
 | Laptop 2 | 9101, 9102 | Peer 3 and Peer 4 |
 | Laptop 3 | 9101 | Peer 5 |
 
@@ -1313,6 +1354,24 @@ This script performs the same tracker connectivity checks before starting Peer 5
 
 The scripts automatically detect the local LAN IPv4 address. If necessary, it can be supplied explicitly using `-LanIP`.
 
+### Resuming vs. Fresh Downloads
+
+By default, downloader peers **keep** their saved progress in `data/<peer_id>/` (the `chunks/` folder and `manifest.json`). Starting a downloader again, whether by re-running its laptop script or with `docker restart p2p-peerN`, resumes the download: chunks already on disk are re-checked against the manifest, bad ones are deleted, and only the missing chunks are downloaded.
+
+To deliberately start a completely fresh download, add `-Fresh`:
+
+```powershell
+.\docker\start_laptop1.ps1 -Fresh                          # clears Peer 2 only
+.\docker\start_laptop2.ps1 -TrackerIP "LAPTOP1_IP" -Fresh  # clears Peer 3 and Peer 4
+.\docker\start_laptop3.ps1 -TrackerIP "LAPTOP1_IP" -Fresh  # clears Peer 5
+```
+
+`-Fresh` removes the old container first and then deletes `data/<peer_id>/chunks`, `data/<peer_id>/manifest.json` and `data/<peer_id>/testfile.bin` for that laptop's downloaders. It deletes nothing else. It never affects the seeder (Peer 1), the shared `data/testfile.bin` or the shared `data/manifest.json`.
+
+The deletion is done by the script on the host. The container itself is never started with `--fresh`, so a later `docker restart` resumes instead of wiping the peer again.
+
+Use `-Fresh` before each repetition of an experiment that must measure a full download from zero. Omit it when testing resume after a failure.
+
 ### Monitoring the Swarm
 
 Check running Docker containers:
@@ -1329,6 +1388,36 @@ http://localhost:9001/status
 
 The endpoint provides information about registered peers and their status.
 
+### Logs
+
+All logs are written to the `logs\` folder in the project root **on each laptop**. The startup scripts create the folder if needed and bind-mount it into every container (tracker and peers) at `/app/logs`, so the files stay on the host when containers are removed or recreated.
+
+| File | Written by | Contents |
+|---|---|---|
+| `logs\<peer_id>.csv` (e.g. `peer2.csv`) | Each peer, directly, while it runs | CSV event log: `timestamp, peer_id, event_type, details`. One row per event, such as `PEER_STARTED`, `CHUNK_RECEIVED`, `CHUNK_SENT`, `DOWNLOAD_COMPLETE` |
+| `logs\<container>_<yyyyMMdd-HHmmss-fff>.log` (e.g. `p2p-tracker_20261122-143005-123.log`) | The scripts, just **before** they remove a container | That container's console output (`docker logs --timestamps`). Each line starts with Docker's UTC timestamp |
+
+**Peer CSV logs** are written straight to the mounted folder, so they persist no matter how a container is stopped or removed.
+
+**Console logs** are the only record of the tracker's activity (registrations, peers marked dead). Peers' console output is exported the same way. Docker deletes a container's console output together with the container, so the scripts save it first:
+
+- `start_laptop1.ps1`, `start_laptop2.ps1` and `start_laptop3.ps1` save the output of each old container they replace.
+- `stop_all.ps1` saves the output of every `p2p-*` container before removing them.
+
+The file name's timestamp is the laptop's local time when the export ran. A container that has not existed yet, or that printed nothing, produces no file. If an export fails (for example, Docker is not responding or `logs\` is not writable), the script prints a warning and still removes the container.
+
+> **Manual removal loses console logs.** Running `docker rm -f <container>` yourself, or removing containers in Docker Desktop, bypasses the export. That container's console output is lost; for the tracker, that is its only log. The peer CSV files are not affected. Always use the scripts to stop or replace containers. To save console output by hand first, run: `docker logs --timestamps p2p-tracker > tracker.log 2>&1` (in `cmd`; in Windows PowerShell 5.1 the `>` operator writes UTF-16).
+
+#### Distinguishing experiment runs
+
+The CSV files are **appended to**, never replaced, so one `peer2.csv` holds every run of `peer2` on that laptop. `-Fresh` deletes downloaded data but deliberately does not delete logs. To separate runs:
+
+- **Recommended:** after each run, run `stop_all.ps1` on every laptop. Then move that laptop's `logs\` folder to a per-run folder, for example `experiments\results\S1_run3\laptop2\`. The next start creates a new, empty `logs\` folder.
+- **Within one file:** every peer start writes a `PEER_STARTED` row, so a new run begins at each `PEER_STARTED`. For downloads, `DOWNLOAD_START` records `already_have` (0 for a fresh download, more than 0 for a resumed one), and `DOWNLOAD_COMPLETE` records the transfer time.
+- In Docker runs the `fresh` field of `PEER_STARTED` is always `false`, even with `-Fresh`, because the scripts delete the data on the host instead of passing `--fresh` to the peer. Use `already_have` to tell fresh and resumed downloads apart.
+
+Each laptop's logs use that laptop's clock, and the clocks are not synchronized. Compare durations measured on one peer, not timestamps from different laptops.
+
 ### Stopping the Swarm
 
 Run the following command from the project root on each laptop:
@@ -1337,9 +1426,9 @@ Run the following command from the project root on each laptop:
 .\docker\stop_all.ps1
 ```
 
-The cleanup script discovers and removes existing Docker containers whose names contain `p2p-`, including stopped containers.
+The cleanup script discovers and removes existing Docker containers whose names contain `p2p-`, including stopped containers. Before removing them, it saves each container's console output to `logs\` (see [Logs](#logs)).
 
-It does not delete the project's `data/` directory or downloaded peer chunks.
+It does not delete the project's `data/` directory or downloaded peer chunks. The next normal start resumes from them. Use `-Fresh` (see above) to discard them.
 
 ### Important Notes
 

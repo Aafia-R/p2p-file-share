@@ -469,14 +469,43 @@ class TestPeerWithFakeTracker(unittest.TestCase):
         with mock.patch.object(peer_mod, "HEARTBEAT_INTERVAL", 1000):   # no periodic heartbeats
             p = self.make_peer()
             p.start()
-            self.assertEqual(self.tracker.of("HEARTBEAT"), [])
+            # the one startup heartbeat (N2); a seeder's count never changes after it
+            self.assertTrue(wait_for(lambda: len(self.tracker.of("HEARTBEAT")) == 1))
             self.tracker.forget()
             self.assertTrue(p.check_tracker_once())
-            self.assertTrue(wait_for(lambda: len(self.tracker.of("HEARTBEAT")) == 1))
-        self.assertEqual(self.tracker.of("HEARTBEAT")[0]["chunks_held"], NUM_CHUNKS)
+            self.assertTrue(wait_for(lambda: len(self.tracker.of("HEARTBEAT")) == 2))
+        self.assertEqual(self.tracker.of("HEARTBEAT")[-1]["chunks_held"], NUM_CHUNKS)
         kinds = self.tracker.kinds()
         last_register = len(kinds) - 1 - kinds[::-1].index("REGISTER")
-        self.assertLess(last_register, kinds.index("HEARTBEAT"))     # heartbeat came after
+        last_heartbeat = len(kinds) - 1 - kinds[::-1].index("HEARTBEAT")
+        self.assertLess(last_register, last_heartbeat)               # heartbeat came after it
+
+    def test_first_heartbeat_is_sent_at_startup(self):
+        """N2: the tracker must learn the real chunk count at once, not after
+        HEARTBEAT_INTERVAL (it records 0 chunks for a peer until then)."""
+        p = self.make_peer()                                         # real HEARTBEAT_INTERVAL (5 s)
+        t0 = time.time()
+        p.start()
+        self.assertTrue(wait_for(lambda: self.tracker.of("HEARTBEAT"), timeout=1.5))
+        self.assertLess(time.time() - t0, 1.5)
+        self.assertEqual(self.tracker.of("HEARTBEAT")[0]["chunks_held"], NUM_CHUNKS)
+
+    def test_heartbeat_sent_when_chunk_count_changes(self):
+        """N2: a downloader that saves a chunk is reported within about
+        HEARTBEAT_CHECK_INTERVAL, not HEARTBEAT_INTERVAL."""
+        p = self.make_peer(seed=False)                               # downloader, 0 chunks
+        with mock.patch.object(peer_mod.download, "get_peer_list", return_value=[]):
+            p.start()
+            self.assertTrue(wait_for(lambda: self.tracker.of("HEARTBEAT"), timeout=1.5))
+            self.assertEqual(self.tracker.of("HEARTBEAT")[0]["chunks_held"], 0)
+            chunk_store.save_chunk(7, b"x" * CHUNK_SIZE)
+            t0 = time.time()
+            self.assertTrue(wait_for(
+                lambda: any(h["chunks_held"] == 1 for h in self.tracker.of("HEARTBEAT")), timeout=3))
+            self.assertLess(time.time() - t0, 2.5)                   # was up to 5 s before N2
+            sent = len(self.tracker.of("HEARTBEAT"))
+            time.sleep(2.5)                                          # unchanged count: no extra heartbeat
+            self.assertEqual(len(self.tracker.of("HEARTBEAT")), sent)
 
     def test_startup_failure_never_registers(self):
         empty = tempfile.mkdtemp()
@@ -618,6 +647,35 @@ class TestDownloaderGlue(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.peer._discover_manifest()
         self.assertGreaterEqual(len(self.events("WAITING_FOR_PEERS")), 2)
+
+    def test_default_discovery_waits_until_a_seeder_appears(self):
+        """N7: with the default DISCOVERY_TIMEOUT (None) a downloader started
+        before any seeder keeps waiting and picks the seeder up later."""
+        self.assertIsNone(peer_mod.DISCOVERY_TIMEOUT)
+        seeder = {"peer_id": "seed", "host": "h", "port": 1, "chunks_held": NUM_CHUNKS}
+        answers = [[]] * 30 + [[seeder]]                             # 30 empty rounds first
+        with mock.patch.object(peer_mod, "DISCOVERY_RETRY_DELAY", 0.02), \
+             mock.patch.object(peer_mod, "WAITING_LOG_INTERVAL", 0.1), \
+             mock.patch.object(peer_mod.download, "get_peer_list", side_effect=answers) as gpl, \
+             mock.patch.object(peer_mod.download, "fetch_manifest", return_value=good_manifest()):
+            result = self.peer._discover_manifest()
+        self.assertEqual(result, good_manifest())
+        self.assertEqual(gpl.call_count, 31)
+        self.assertGreaterEqual(len(self.events("WAITING_FOR_PEERS")), 2)
+
+    def test_default_discovery_stops_promptly_on_shutdown(self):
+        """N7: waiting without a time limit must never block shutdown."""
+        result = {}
+        with mock.patch.object(peer_mod, "DISCOVERY_RETRY_DELAY", 0.05), \
+             mock.patch.object(peer_mod.download, "get_peer_list", return_value=[]):
+            t = threading.Thread(target=lambda: result.update(m=self.peer._discover_manifest()))
+            t.start()
+            time.sleep(0.5)
+            self.assertTrue(t.is_alive(), "gave up although no timeout is set")
+            self.peer.stop_event.set()
+            t.join(2)
+        self.assertFalse(t.is_alive())
+        self.assertIsNone(result["m"])
 
     def test_manifest_saved_per_peer_and_overwritten(self):
         first = good_manifest()

@@ -53,7 +53,8 @@ HEX_HASH_RE = re.compile(r"[0-9a-f]{64}")
 TRACKER_CHECK_INTERVAL = 12   # seconds between GET_PEERS "does the tracker still know me?"
 REGISTER_ATTEMPTS = 5         # startup only: tracker may still be starting
 REGISTER_RETRY_DELAY = 2
-DISCOVERY_TIMEOUT = 60        # downloader: how long to wait for a usable peer
+DISCOVERY_TIMEOUT = None      # downloader: how long to wait for a usable peer (None = until shutdown)
+HEARTBEAT_CHECK_INTERVAL = 1  # heartbeat loop wakes this often; sends at once when the chunk count changed
 DISCOVERY_RETRY_DELAY = 2
 WAITING_LOG_INTERVAL = 10     # downloader: "waiting for peers" log period
 DOWNLOAD_ATTEMPTS = 3         # start_download tries (transient errors only)
@@ -439,17 +440,31 @@ class Peer:
 
     # ---------------------------------------------------- background loops
     def _heartbeat_loop(self):
+        """Send a HEARTBEAT right away (the tracker records 0 chunks for a new
+        downloader until then), again as soon as the chunk count has changed
+        (checked every HEARTBEAT_CHECK_INTERVAL s), and otherwise every
+        HEARTBEAT_INTERVAL s. Downloaders skip peers the tracker lists with 0
+        chunks, so this is how quickly a downloader becomes a source."""
         ok = True
-        while not self.stop_event.wait(HEARTBEAT_INTERVAL):
-            try:
-                self.tracker.heartbeat(len(chunk_store.list_chunks()))
-                if not ok:
-                    self._log("HEARTBEAT_RECOVERED")
-                ok = True
-            except (OSError, ValueError) as e:
-                if ok:                          # log only the first failure of a streak
-                    self._log("HEARTBEAT_FAILED", {"error": str(e)})
-                ok = False
+        last_count, last_sent = None, None
+        while not self.stop_event.is_set():
+            count = len(chunk_store.list_chunks())
+            now = time.monotonic()
+            if (count != last_count or last_sent is None
+                    or now - last_sent >= HEARTBEAT_INTERVAL):
+                # recorded before sending, so after a failure the next try waits
+                # for a new count or HEARTBEAT_INTERVAL (no retry every second)
+                last_count, last_sent = count, now
+                try:
+                    self.tracker.heartbeat(count)
+                    if not ok:
+                        self._log("HEARTBEAT_RECOVERED")
+                    ok = True
+                except (OSError, ValueError) as e:
+                    if ok:                      # log only the first failure of a streak
+                        self._log("HEARTBEAT_FAILED", {"error": str(e)})
+                    ok = False
+            self.stop_event.wait(min(HEARTBEAT_CHECK_INTERVAL, HEARTBEAT_INTERVAL))
 
     def _tracker_check_loop(self):
         while not self.stop_event.wait(TRACKER_CHECK_INTERVAL):
@@ -478,9 +493,12 @@ class Peer:
     # ----------------------------------------------------------- downloader
     def _discover_manifest(self):
         """Ask the tracker for peers holding chunks and fetch a manifest from the
-        first one that gives a VALID one. Returns None if shutdown was requested."""
+        first one that gives a VALID one. Returns None if shutdown was requested.
+        With DISCOVERY_TIMEOUT None (the default) it waits until a seeder or
+        another peer with chunks appears, logging WAITING_FOR_PEERS every
+        WAITING_LOG_INTERVAL s; a number makes it give up after that long."""
         start = time.time()
-        deadline = start + DISCOVERY_TIMEOUT
+        deadline = None if DISCOVERY_TIMEOUT is None else start + DISCOVERY_TIMEOUT
         next_wait_log = start
         while not self.stop_event.is_set():
             try:
@@ -504,7 +522,7 @@ class Peer:
                 return manifest
 
             now = time.time()
-            if now >= deadline:
+            if deadline is not None and now >= deadline:
                 raise RuntimeError(f"no peer with a valid manifest found within "
                                    f"{DISCOVERY_TIMEOUT}s")
             if now >= next_wait_log:

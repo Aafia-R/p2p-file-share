@@ -1,9 +1,14 @@
 
 # docker/start_laptop1.ps1
 # Laptop 1: Tracker + Peer 1 (Seeder) + Peer 2 (Downloader)
+#
+# By default Peer 2 keeps its saved chunks and resumes.
+# Add -Fresh to delete Peer 2's saved chunks and manifest first.
 
 param(
-    [string]$LanIP
+    [string]$LanIP,
+
+    [switch]$Fresh
 )
 
 $ErrorActionPreference = "Stop"
@@ -52,10 +57,14 @@ Write-Host "`nStarting tracker..." -ForegroundColor Cyan
 
 Remove-OldContainer "p2p-tracker"
 
+# logs/ is mounted so the tracker container can write files there too.
+# Its console output is saved to logs/ by Remove-OldContainer and
+# stop_all.ps1 before the container is removed.
 docker run -d --init `
     --name p2p-tracker `
     -p 9000:9000 `
     -p 9001:9001 `
+    --mount "type=bind,source=$LogDir,target=/app/logs" `
     $Image
 
 if ($LASTEXITCODE -ne 0) {
@@ -197,7 +206,8 @@ Start-PeerContainer `
     -PeerID "peer2" `
     -Port 9102 `
     -TrackerIP $LanIP `
-    -LanIP $LanIP
+    -LanIP $LanIP `
+    -Fresh:$Fresh
 
 
 # ------------------------------------------------------------

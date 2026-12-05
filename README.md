@@ -25,9 +25,44 @@ The system contains:
 1. **Tracker:** Maintains information about active peers and helps peers discover one another.
 2. **Seeder:** Initially possesses the complete file and makes its chunks available.
 3. **Downloaders:** Obtain chunks from available peers and reconstruct the original file.
-4. **Dashboard:** Intended to display active peers, download progress, and chunk availability.
+4. **Dashboard:** Displays registered peers, whether each is alive or dead, and how many chunks each holds (see [Network Monitoring Dashboard](#network-monitoring-dashboard)).
 
 The tracker coordinates peer discovery, but file data is transferred directly between peers.
+
+### Prerequisites
+
+- Python 3.9 or newer (the Docker image uses Python 3.11). Only the standard library is used: there is nothing to install with `pip`.
+- Docker Desktop, only for the multi-laptop deployment (see [Docker Deployment](#docker-deployment-multi-laptop-setup)).
+- Windows PowerShell for the Docker start scripts.
+
+### Quick Start (one machine)
+
+Run every command from the repository root, each long-running one in its own terminal:
+
+```powershell
+python -m tools.make_test_file
+python -m tools.make_manifest
+```
+
+```powershell
+python -m tracker.tracker
+```
+
+```powershell
+python -m peer.peer --id peer1 --port 9101 --seed
+```
+
+```powershell
+python -m peer.peer --id peer2 --port 9102
+```
+
+Peer 2 downloads the file into `data/peer2/testfile.bin`, then keeps running as a source for others. Add more downloaders with other IDs and ports. Watch progress on the dashboard (`dashboard/index.html`) or in `logs/peer2.csv`, and stop each process with `Ctrl+C`. Check the result with:
+
+```powershell
+python -m tools.verify_file data/peer2/testfile.bin
+```
+
+Starting `peer2` again resumes from the chunks it already has. Add `--fresh` to start the download from zero.
 
 ## 2. Project Structure
 
@@ -62,23 +97,35 @@ p2p-file-share/
 │   └── download.py
 │
 ├── tests/
-│   ├── dummy_peer.py
-│   ├── test_messages.py
-│   ├── bad_peer.py
-│   ├── dummy_seeder.py
-│   └── dummy_downloader.py
+│   ├── test_messages.py          # unit tests (python -m unittest ...)
+│   ├── test_logger.py
+│   ├── test_upload.py
+│   ├── test_peer.py
+│   ├── test_bad_peer.py
+│   ├── test_dummy_downloader.py
+│   ├── test_docker_scripts.py    # runs test_start_common.ps1 (Windows only)
+│   ├── test_start_common.ps1
+│   ├── test_swarm.py             # whole system: real tracker + 4 peers
+│   ├── test_download.py          # script: python tests/test_download.py
+│   ├── dummy_peer.py             # tracker integration test (needs a running tracker)
+│   ├── dummy_seeder.py           # test helpers
+│   ├── dummy_downloader.py
+│   ├── bad_peer.py               # sends corrupted chunks (S4)
+│   └── swarm_peer.py
 │
 ├── docker/
 │   ├── Dockerfile
+│   ├── start_common.ps1          # shared functions for the start scripts
 │   ├── start_laptop1.ps1
 │   ├── start_laptop2.ps1
-│   └── start_laptop3.ps1
+│   ├── start_laptop3.ps1
+│   └── stop_all.ps1
 │
 ├── experiments/
 │   ├── run_s1_parallel.py
-│   ├── run_s4_corrupt.py
 │   ├── run_s2_failure.py
 │   ├── run_s3_netem.py
+│   ├── run_s4_corrupt.py
 │   ├── netem_on.sh
 │   ├── netem_off.sh
 │   ├── make_graphs.py
@@ -87,8 +134,9 @@ p2p-file-share/
 ├── report/
 │   ├── section_part1.md
 │   ├── section_part2.md
-│   ├── section_part3.md
-│   └── slides/
+│   └── section_part3.md
+│
+├── slides/
 │
 ├── data/
 ├── logs/
@@ -111,19 +159,20 @@ This prevents different project components from using inconsistent values.
 
 | Setting | Value | Purpose |
 |---|---|---|
-| TRACKER_HOST | `localhost` by default | Tracker address used by peers |
+| TRACKER_HOST | `127.0.0.1` by default | Tracker address used by peers |
 | TRACKER_PORT | 9000 | Tracker listening port |
 | PEER_PORTS | 9101, 9102 | Peer ports on each laptop |
 
 `TRACKER_HOST` can be overridden through an environment variable:
 
 ```python
-TRACKER_HOST = os.environ.get("TRACKER_HOST", "localhost")
+TRACKER_HOST = os.environ.get("TRACKER_HOST", "127.0.0.1")
+TRACKER_PORT = int(os.environ.get("TRACKER_PORT", 9000))
 ```
 
 The tracker server binds to `0.0.0.0` so it can accept connections through its available IPv4 network interfaces. Peers must connect using the tracker's actual reachable IP address, not `0.0.0.0`.
 
-`localhost` refers to the current machine or network namespace. When using multiple laptops or Docker containers, the tracker address must be configured appropriately.
+`127.0.0.1` refers to the current machine or network namespace. When using multiple laptops or Docker containers, the tracker address must be configured appropriately. The default is `127.0.0.1` rather than `localhost` because on Windows `localhost` tries IPv6 first, which can add about a second to every connection.
 
 ### File and Chunk Configuration
 
@@ -610,18 +659,15 @@ The tracker uses a thread-safe peer registry because multiple peer connections c
 
 The current tracker implementation accepts connections on `0.0.0.0` and uses a separate background cleanup thread.
 
-A `/status` JSON endpoint and web dashboard are planned project components.
+The tracker also serves a `/status` JSON endpoint on port 9001, which the web dashboard (`dashboard/index.html`) reads once per second.
 
-The intended dashboard displays:
+The dashboard currently displays:
 
-- Online peers.
-- Peer status.
-- Download progress.
-- Chunk availability.
-- A 256-box chunk grid.
-- Failed or inactive peers in red.
+- Registered peers, with ID, IP address, port and type (seeder or downloader).
+- The number of chunks each peer holds.
+- Each peer's status, with dead peers in red.
 
-The intended dashboard refresh interval is once per second.
+Not yet implemented (the `/status` API does not provide this data): per-chunk availability, a 256-box chunk grid, and transfer speeds. See [Network Monitoring Dashboard](#network-monitoring-dashboard).
 
 ## 7. Experiments
 
@@ -681,6 +727,29 @@ Compare the system's performance under different network conditions.
 All experiment scenarios should be repeated five times, with logs collected for analysis.
 
 ## 8. Testing and Integration
+
+### Full Test Suite
+
+Most tests need `data/testfile.bin` and `data/manifest.json`, so generate them first (see [Quick Start](#quick-start-one-machine)). Then, from the repository root:
+
+```powershell
+python -m unittest discover -s tests -p "test_*.py"
+```
+
+This takes about two minutes. It also runs `tests/test_download.py`, which can be run on its own:
+
+```powershell
+python tests/test_download.py
+```
+
+Run one test module, or one test, with:
+
+```powershell
+python -m unittest tests.test_peer -v
+python -m unittest tests.test_peer.<ClassName>.<test_name>
+```
+
+`peer/scheduler.py` and `peer/chunk_store.py` also contain self-tests: `python -m peer.scheduler`, `python -m peer.chunk_store`.
 
 ### Message Tests
 
@@ -756,6 +825,7 @@ Current branches:
 - `part1-tracker`
 - `part2-download`
 - `part3-upload`
+- `integration`: all three parts merged together, plus integration fixes
 
 Work should be committed to the appropriate feature branch, not directly to `main`.
 
@@ -884,7 +954,7 @@ Exit codes:
 |---|---|
 | 0 | Verification successful |
 | 1 | Verification failed |
-| 2 | Usage error or missing required argument |
+| 2 | Verification could not run: usage error, missing file or manifest, or invalid manifest |
 
 ### Testing Results
 

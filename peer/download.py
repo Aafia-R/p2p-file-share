@@ -93,7 +93,7 @@ GIVE_UP_COOLDOWN = 10.0     # a chunk that used all MAX_RETRIES attempts waits t
 NO_PROGRESS_TIMEOUT = 120.0 # give up when no new chunk has arrived for this long
 CHUNK_STRATEGY = "random"   # scheduler order: "random" (default), "in_order" or "rarest"
 
-_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")  # lowercase only, like hexdigest() and peer.py
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
@@ -178,13 +178,32 @@ def fetch_manifest(host, port):
 
 
 # ---------------------------------------------------------- tracker and peers
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _valid_peer_entry(p):
+    """One PEER_LIST record with every field the downloader uses, all valid."""
+    return (isinstance(p, dict)
+            and isinstance(p.get("peer_id"), str) and p["peer_id"] != ""
+            and isinstance(p.get("host"), str) and p["host"] != ""
+            and _is_int(p.get("port")) and 1 <= p["port"] <= 65535
+            and _is_int(p.get("chunks_held")) and 0 <= p["chunks_held"] <= NUM_CHUNKS)
+
+
 def get_peer_list(tracker_address, peer_id):
-    """GET_PEERS -> list of {peer_id, host, port, chunks_held}"""
+    """GET_PEERS -> list of {peer_id, host, port, chunks_held}.
+    Raises ValueError if the reply has no peers list (callers treat that like
+    an unreachable tracker). Malformed records are skipped, so one bad entry
+    cannot crash the download loop with a KeyError or TypeError."""
     host, port = _split_address(tracker_address)
     header, _ = _ask(host, port, {"type": M.GET_PEERS, "peer_id": peer_id})
     if header["type"] != M.PEER_LIST:
         raise RuntimeError(f"tracker refused GET_PEERS: {header.get('reason', header['type'])}")
-    return header["peers"]
+    peers = header.get("peers")
+    if not isinstance(peers, list):
+        raise ValueError("tracker PEER_LIST reply has no valid 'peers' list")
+    return [p for p in peers if _valid_peer_entry(p)]
 
 
 def get_have(peer):

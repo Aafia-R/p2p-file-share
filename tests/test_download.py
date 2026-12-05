@@ -620,6 +620,34 @@ try:
     print(f"TEST 23 OK: 5 s pause mid-chunk tolerated; silent peer timed out after {silent:.1f} s; "
           f"closed port failed in {refused:.1f} s; HAVE still times out after {have_wait:.1f} s")
 
+    # ---- 24. a malformed PEER_LIST from the tracker is rejected or filtered, never crashes
+    def scripted_tracker(port, reply):
+        """Answers one GET_PEERS with the given header."""
+        s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("127.0.0.1", port)); s.listen(5)
+        def serve():
+            c, _ = s.accept()
+            try:
+                M.receive_message(c)
+                M.send_message(c, reply)
+            except OSError:
+                pass
+            finally:
+                c.close(); s.close()
+        threading.Thread(target=serve, daemon=True).start()
+    good = {"peer_id": "p1", "host": "127.0.0.1", "port": 9101, "chunks_held": 3}
+    for port, reply in ((19455, {"type": "PEER_LIST"}),                  # no peers field
+                        (19456, {"type": "PEER_LIST", "peers": "p1"})):  # not a list
+        scripted_tracker(port, reply)
+        expect_value_error(download.get_peer_list, ("127.0.0.1", port), "dl")
+    scripted_tracker(19457, {"type": "PEER_LIST", "peers": [
+        good, "junk", {"host": "127.0.0.1", "port": 9102, "chunks_held": 1},   # no peer_id
+        dict(good, peer_id="p2", port="9102"), dict(good, peer_id="p3", chunks_held=None),
+        dict(good, peer_id="p4", port=True), dict(good, peer_id="p5", chunks_held=NUM_CHUNKS + 1)]})
+    got = download.get_peer_list(("127.0.0.1", 19457), "dl")
+    assert got == [good], got
+    print("TEST 24 OK: PEER_LIST without a peers list -> ValueError; malformed records skipped")
+
     print("ALL DOWNLOAD TESTS PASSED")
 
 finally:

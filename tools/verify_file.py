@@ -74,4 +74,21 @@ if __name__ == "__main__":
 
     manifest_arg = sys.argv[2] if len(sys.argv) > 2 else "data/manifest.json"
 
-    sys.exit(0 if verify_file(sys.argv[1], manifest_arg) else 1)
+    # Exit code 1 must mean "the file is corrupted", so problems that stop the
+    # check from running at all (missing file, broken manifest) exit with 2.
+    try:
+        ok = verify_file(sys.argv[1], manifest_arg)
+    except FileNotFoundError as error:
+        print(f"Error: {error}")
+        sys.exit(2)
+    except json.JSONDecodeError as error:
+        print(f"Error: manifest is not valid JSON: {error}")
+        sys.exit(2)
+    except (KeyError, TypeError, ValueError) as error:
+        print(f"Error: manifest is missing or has an invalid field: {error!r}")
+        sys.exit(2)
+    except OSError as error:
+        print(f"Error: could not read a file: {error}")
+        sys.exit(2)
+
+    sys.exit(0 if ok else 1)

@@ -679,52 +679,90 @@ Not yet implemented (the `/status` API does not provide this data): per-chunk av
 
 Modern Standby can pause or throttle peer processes. That distorts timing measurements and can trigger the 120-second no-progress timeout (`NO_PROGRESS_TIMEOUT`).
 
+### How the Experiment Scripts Work
+
+Each experiment has a script in `experiments/`. A script starts the real tracker code and real peer processes on one laptop (all on `127.0.0.1`, ports 19700 and up, so they never clash with a running swarm). It runs every configuration `--repeats` times (default 5), and saves the results:
+
+```text
+experiments/results/<experiment>/<date-time>/
+    config.json    settings, arguments, Python version, git commit
+    runs.csv       one row per run: download time, throughput, failures, ...
+    summary.csv    mean, standard deviation, min and max per configuration
+    logs/<run>/    every peer's CSV log and console output, plus the tracker log
+```
+
+Configurations are interleaved (1, 2, 3, 4, 1, 2, 3, 4, ...) so a slow moment on the laptop does not affect only one of them.
+
+**Upload limit.** Over `127.0.0.1` a 64 MiB file would arrive almost instantly, so the numbers would only reflect CPU and disk speed. Each peer's upload is therefore limited to `--upload-rate` MiB/s (default 4). This is done in `experiments/exp_peer.py`, which runs the normal peer with a wrapper that sends one chunk at a time, each after `CHUNK_SIZE / rate` seconds, like a connection with a limited uplink. The peer code itself is unchanged.
+
+All numbers come from the peers' own CSV logs (`DOWNLOAD_START`, `CHUNK_RECEIVED`, `CHUNK_FAILED`, `DOWNLOAD_COMPLETE`, ...). The download time is the transfer time that `download.py` records in `DOWNLOAD_COMPLETE`.
+
+Generate the test data first (see [Quick Start](#quick-start-one-machine)), then run from the repository root:
+
+| Experiment | Command | Time (5 repeats) |
+|---|---|---:|
+| S1 Parallel downloading | `python -m experiments.run_s1_parallel` | about 4 min |
+| S2 Peer failure | `python -m experiments.run_s2_failure` | about 5 min |
+| S3 Network conditions | `python -m experiments.run_s3_netem` (needs Docker Desktop) | about 15 min |
+| S4 Corrupted chunks | `python -m experiments.run_s4_corrupt` | about 4 min |
+| Graphs | `python -m experiments.make_graphs` (needs `matplotlib`) | seconds |
+
+Every script has `--help`. Common options: `--repeats N`, `--upload-rate MiB/s`, `--timeout s`.
+
 ### S1: Parallel Downloading
 
-Measure the effect of increasing the number of download sources.
-
-Test with:
-
-- 1 source
-- 2 sources
-- 3 sources
-- 4 sources
-
-Compare download time and throughput.
-
-### S4: Corrupted Chunk Handling
-
-Use `tests/bad_peer.py` to simulate a peer that sends corrupted chunk data.
-
-Verify that:
-
-- SHA-256 verification detects corrupted chunks.
-- The invalid chunk is rejected.
-- The downloader retries the chunk.
-- A correct copy can be obtained from another peer when available.
-
-Run the bad peer on Laptop 1 with `PEER_HOST` set to Laptop 1's LAN IP and port 9103 open (see [Bad Peer (Corruption Testing)](#bad-peer-corruption-testing)). Without a good source, a download does not retry forever: it fails after `NO_PROGRESS_TIMEOUT` (120 s) without verified progress.
+One downloader and k seeders, k = 1, 2, 3 and 4 (`--sources`). The **baseline is 1 source**, an ordinary client-server download. With k sources the ideal is k times faster. `summary.csv` reports the speedup and the efficiency (speedup / k).
 
 ### S2: Peer Failure
 
-Stop a peer during a download.
+One downloader, three scenarios (`--scenarios`):
 
-Verify that the downloader can recover and obtain missing chunks from other peers.
+| Scenario | What happens | Measured |
+|---|---|---|
+| `baseline` | 2 seeders, nothing fails | reference time |
+| `crash` | 2 seeders; at half the file (`--kill-at 0.5`) seeder `s2` is killed (hard stop, like a crash) | extra time, time until the downloader drops `s2` (`detect_s`) |
+| `outage` | 1 seeder only; at half the file it is killed, stays down for `--outage` seconds (default 20), then restarts on the same port | stall (`stall_s`) and time from restart to the next chunk (`recovery_s`) |
 
-Measure the recovery time.
-
-Keep a planned seeder outage below about 100 seconds; downloads fail after 120 seconds without chunk progress (see [Download Recovery and Chunk Ordering](#download-recovery-and-chunk-ordering)).
+Keep `--outage` well below 100 s: a download gives up after 120 s without a new chunk (see [Download Recovery and Chunk Ordering](#download-recovery-and-chunk-ordering)).
 
 ### S3: Network Conditions
 
-Apply network emulation using:
+Two seeders and one downloader under each condition: `baseline`, `delay50`, `delay100` (netem delay in ms), `loss1`, `loss5` (packet loss in %). The values come from `NETEM_DELAY_MS` and `NETEM_LOSS_PERCENT` in `common/settings.py`.
 
-- 50 ms and 100 ms delays.
-- 1% and 5% packet loss.
+Network emulation (`tc netem`) only exists on Linux. On Windows the script therefore starts one Docker container from the `p2p-file-share` image (build it first, see [Build the Docker Image](#build-the-docker-image)) with the `NET_ADMIN` capability, mounts the repository and runs the experiment inside. `experiments/netem_on.sh` and `netem_off.sh` add and remove the condition on the container's loopback device. Results appear in `experiments/results/` on the host as usual.
 
-Compare the system's performance under different network conditions.
+On loopback, netem acts on both directions: a 50 ms delay adds about 100 ms to the round-trip time, and loss applies to packets in both directions. Inside the container the loopback MTU is set to 1500 bytes, as on Ethernet.
 
-All experiment scenarios should be repeated five times, with logs collected for analysis.
+On a Linux machine, run it directly as root: `sudo python3 -m experiments.run_s3_netem --inside`. The netem scripts can also be used by hand there: `sudo sh experiments/netem_on.sh 100 0 eth0`.
+
+### S4: Corrupted Chunk Handling
+
+One downloader, one good seeder and a second source:
+
+- `baseline`: a second **good** seeder.
+- `bad20`, `bad50`: `tests/bad_peer.py` corrupting 20% or 50% of its chunks (`--rates`).
+
+The bad peer picks its corrupted chunks with random seed 42, so the script knows exactly which chunks are bad. It checks that every rejected chunk was really corrupted (`rejected_all_really_corrupt`), that none was accepted (`bad_chunks_accepted` must be 0), and that the final file hash is correct.
+
+`--bad-only` adds one run per rate with the bad peer as the **only** source. The download must then end with `DOWNLOAD_FAILED` after 120 s instead of accepting bad data or retrying forever. Each of these runs takes over 2 minutes.
+
+### Graphs
+
+```powershell
+python -m experiments.make_graphs
+```
+
+This draws the newest results of every experiment into PNG files next to its `summary.csv`: download time per configuration (with the ideal line for S1), a timeline of chunks received for the S2 scenarios, and detected corrupted chunks for S4. It needs `matplotlib` (`python -m pip install matplotlib`), the only package outside the standard library. The experiments themselves do not need it.
+
+### Results From the Real 3-Laptop Swarm
+
+The scripts above run on one laptop. To include results from the real Docker swarm, run the scenario by hand (for example stop the seeder with `docker stop p2p-peer1` during a download, then `docker start p2p-peer1`). Afterwards copy every laptop's `logs\` folder into one folder, for example `experiments\results\real\run1\laptop2\`, and summarise all downloads in it:
+
+```powershell
+python -m experiments.lab analyze experiments\results\real\run1
+```
+
+This writes `real_runs.csv` in that folder, with the same metrics as the local runs. Each laptop's clock is used only for that laptop's own durations.
 
 ## 8. Testing and Integration
 

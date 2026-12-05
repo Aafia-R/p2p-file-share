@@ -1,0 +1,4 @@
+scenario,runs,ok_runs,seconds_mean,seconds_std,seconds_min,seconds_max,throughput_mib_s_mean,throughput_mib_s_std,throughput_mib_s_min,throughput_mib_s_max,longest_gap_s_mean,longest_gap_s_std,longest_gap_s_min,longest_gap_s_max,detect_s_mean,detect_s_std,detect_s_min,detect_s_max,stall_s_mean,stall_s_std,stall_s_min,stall_s_max,recovery_s_mean,recovery_s_std,recovery_s_min,recovery_s_max,extra_time_vs_baseline_s
+baseline,5,5,8.253,0.068,8.135,8.309,7.755,0.065,7.702,7.867,0.082,0.01,0.07,0.093,,,,,,,,,,,,,0.0
+crash,5,5,12.223,0.031,12.197,12.274,5.236,0.013,5.214,5.247,0.087,0.003,0.084,0.092,2.033,0.006,2.026,2.042,,,,,,,,,3.97
+outage,5,5,41.412,0.106,41.276,41.521,1.546,0.004,1.541,1.551,25.139,0.106,24.984,25.268,,,,,25.111,0.107,24.969,25.253,5.105,0.106,4.966,5.248,33.159

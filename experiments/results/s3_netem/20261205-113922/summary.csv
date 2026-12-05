@@ -1,0 +1,6 @@
+condition,runs,ok_runs,seconds_mean,seconds_std,seconds_min,seconds_max,throughput_mib_s_mean,throughput_mib_s_std,throughput_mib_s_min,throughput_mib_s_max,other_failures_mean,other_failures_std,other_failures_min,other_failures_max,delay_ms,loss_percent,slowdown_vs_baseline
+baseline,5,5,8.242,0.003,8.238,8.246,7.765,0.003,7.761,7.769,0.0,0.0,0.0,0.0,0,0,1.0
+delay50,5,5,45.762,0.115,45.559,45.844,1.399,0.004,1.396,1.405,0.0,0.0,0.0,0.0,50,0,5.55
+delay100,5,5,88.958,0.157,88.682,89.06,0.72,0.001,0.719,0.722,0.0,0.0,0.0,0.0,100,0,10.79
+loss1,5,5,9.085,0.806,8.238,10.24,7.088,0.614,6.25,7.769,0.0,0.0,0.0,0.0,0,1,1.1
+loss5,5,5,17.079,1.664,15.261,19.286,3.775,0.36,3.318,4.194,0.4,0.548,0.0,1.0,0,5,2.07

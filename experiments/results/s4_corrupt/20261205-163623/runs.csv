@@ -1,0 +1,16 @@
+experiment,config,repeat,corrupt_rate,ok,seconds,throughput_mib_s,chunks_received,already_had,chunks_by_source,hash_failures,other_failures,failure_reasons,peers_dropped,peers_revived,longest_gap_s,fail_reason,corrupted_by_bad_peer,distinct_chunks_rejected,rejected_all_really_corrupt,bad_chunks_accepted,clean_chunks_from_bad_peer
+s4_corrupt,baseline,1,0.0,True,8.283,7.727,256,0,"{""s1"": 128, ""s2"": 128}",0,0,{},0,0,0.069,,,,,,
+s4_corrupt,bad20,1,0.2,True,11.385,5.621,256,0,"{""bad"": 76, ""s1"": 180}",15,0,"{""hash_mismatch"": 15}",1,1,0.089,,51,15,True,0,76
+s4_corrupt,bad50,1,0.5,True,15.327,4.176,256,0,"{""bad"": 16, ""s1"": 240}",20,0,"{""hash_mismatch"": 20}",3,2,0.086,,128,20,True,0,16
+s4_corrupt,baseline,2,0.0,True,8.3,7.711,256,0,"{""s1"": 128, ""s2"": 128}",0,0,{},0,0,0.087,,,,,,
+s4_corrupt,bad20,2,0.2,True,11.646,5.495,256,0,"{""bad"": 72, ""s1"": 184}",16,0,"{""hash_mismatch"": 16}",1,1,0.08,,51,16,True,0,72
+s4_corrupt,bad50,2,0.5,True,14.765,4.335,256,0,"{""bad"": 26, ""s1"": 230}",20,0,"{""hash_mismatch"": 20}",3,2,0.089,,128,20,True,0,26
+s4_corrupt,baseline,3,0.0,True,8.107,7.894,256,0,"{""s1"": 128, ""s2"": 128}",0,0,{},0,0,0.082,,,,,,
+s4_corrupt,bad20,3,0.2,True,9.106,7.028,256,0,"{""bad"": 115, ""s1"": 141}",25,0,"{""hash_mismatch"": 25}",0,0,0.076,,51,25,True,0,115
+s4_corrupt,bad50,3,0.5,True,15.289,4.186,256,0,"{""bad"": 16, ""s1"": 240}",14,0,"{""hash_mismatch"": 14}",3,2,0.087,,128,14,True,0,16
+s4_corrupt,baseline,4,0.0,True,8.283,7.727,256,0,"{""s1"": 128, ""s2"": 128}",0,0,{},0,0,0.081,,,,,,
+s4_corrupt,bad20,4,0.2,True,9.115,7.021,256,0,"{""bad"": 114, ""s1"": 142}",27,0,"{""hash_mismatch"": 27}",0,0,0.081,,51,27,True,0,114
+s4_corrupt,bad50,4,0.5,True,14.938,4.284,256,0,"{""bad"": 22, ""s1"": 234}",19,0,"{""hash_mismatch"": 19}",3,2,0.089,,128,19,True,0,22
+s4_corrupt,baseline,5,0.0,True,8.292,7.718,256,0,"{""s1"": 128, ""s2"": 128}",0,0,{},0,0,0.07,,,,,,
+s4_corrupt,bad20,5,0.2,True,9.122,7.016,256,0,"{""bad"": 114, ""s1"": 142}",26,0,"{""hash_mismatch"": 26}",0,0,0.082,,51,26,True,0,114
+s4_corrupt,bad50,5,0.5,True,14.672,4.362,256,0,"{""bad"": 27, ""s1"": 229}",21,0,"{""hash_mismatch"": 21}",2,2,0.09,,128,21,True,0,27

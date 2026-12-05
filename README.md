@@ -532,9 +532,17 @@ Any request that expects a response may receive an `ERROR` instead of its normal
 
 ### Connection Behaviour
 
-Each TCP connection carries one request and, where defined, one response, then closes.
+Tracker messages (REGISTER, GET_PEERS, HEARTBEAT) still use one TCP connection per request: each connection carries one request and, where defined, one response, then closes. HEARTBEAT is one-way and closes after the message is processed.
 
-HEARTBEAT is one-way and closes after the message is processed.
+Peer-to-peer connections may carry several requests, one after another, each answered before the next is sent. A request is never sent before the previous reply has been fully received, so there is at most one request waiting per connection.
+
+The downloader keeps one connection per worker thread and sends that worker's REQUEST_CHUNK requests over it one after another. Each worker has its own connection, so a peer that is served by two workers sees two connections. This avoids a new TCP handshake and a new TCP slow start for every chunk, which was expensive under network delay.
+
+HAVE and GET_MANIFEST are small and rare. The downloader still sends each of them on its own connection.
+
+The server closes a peer-to-peer connection that has been idle for 10 seconds. Some peers (old-style peers, some test peers) close the connection after every reply. If the downloader finds that a reused connection was already closed before any reply byte arrived, it opens a new connection and repeats the request once. This is not counted as a failure.
+
+The downloader closes its connection after a timeout, a connection error, a malformed message or an unexpected reply, because a late reply could otherwise arrive and put the stream out of sync. It keeps the connection after an ERROR not_found reply or a chunk whose hash does not match, because the reply was well-formed.
 
 ### TCP Receiving Behaviour
 

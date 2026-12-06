@@ -1,252 +1,70 @@
-
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>P2P File Sharing Dashboard</title>
-
-    <style>
-        body {
-            font-family: Arial, sans-serif;
-            margin: 30px;
-            background: #f4f6f8;
-            color: #222;
-        }
-
-        h1 {
-            margin-bottom: 5px;
-        }
-
-        .subtitle {
-            color: #666;
-        }
-
-        .summary {
-            display: flex;
-            gap: 20px;
-            margin: 25px 0;
-        }
-
-        .card {
-            background: white;
-            padding: 20px;
-            border-radius: 8px;
-            flex: 1;
-            box-shadow: 0 1px 4px #ddd;
-        }
-
-        .card h2 {
-            margin: 0;
-            font-size: 28px;
-        }
-
-        .card p {
-            margin-bottom: 0;
-            color: #666;
-        }
-
-        .status {
-            font-weight: bold;
-        }
-
-        .alive {
-            color: green;
-        }
-
-        .dead {
-            color: red;
-        }
-
-        table {
-            width: 100%;
-            border-collapse: collapse;
-            background: white;
-            margin-top: 15px;
-        }
-
-        th, td {
-            padding: 12px;
-            text-align: left;
-            border-bottom: 1px solid #ddd;
-        }
-
-        th {
-            background: #e9edf1;
-        }
-
-        #connection-status {
-            margin-top: 15px;
-            color: #666;
-        }
-
-        .error {
-            color: red !important;
-        }
-    </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P2P Swarm</title>
+<link rel="stylesheet" href="styles.css">
 </head>
-
 <body>
+<aside class="side">
+  <div class="brand"><span class="orb"></span><div><b>P2P Swarm</b><small>EE 347 · Computer Networks</small></div></div>
+  <nav>
+    <button class="nav on" data-mode="live">Live</button>
+    <button class="nav" data-mode="replay">Replay</button>
+  </nav>
+  <div class="conn"><i id="dot"></i><span id="connText">Connecting</span></div>
+</aside>
 
-    <h1>P2P File Sharing Dashboard</h1>
-    <p class="subtitle">Live monitoring of tracker and connected peers</p>
+<main>
+  <header>
+    <div><h1 id="title">Live swarm</h1><p id="sub">Tracker data, refreshed every second</p></div>
+    <div class="meta"><span id="trk"></span><span id="age"></span></div>
+  </header>
+  <div id="banner" hidden></div>
 
-    <!-- Summary cards -->
-    <div class="summary">
-
-        <div class="card">
-            <h2 id="total-peers">0</h2>
-            <p>Total Peers</p>
-        </div>
-
-        <div class="card">
-            <h2 id="alive-peers">0</h2>
-            <p>Active Peers</p>
-        </div>
-
-        <div class="card">
-            <h2 id="dead-peers">0</h2>
-            <p>Dead Peers</p>
-        </div>
-
+  <section id="live" class="view">
+    <div class="cards" id="cards"></div>
+    <div class="row r1">
+      <div class="panel"><h2>Peers</h2><div class="scroll"><table id="tbl"></table></div></div>
+      <div class="panel"><h2>Swarm <small>grouped by laptop</small></h2><svg id="sw" viewBox="0 0 520 340"></svg></div>
     </div>
+    <div class="row r2">
+      <div class="panel"><h2>Downloads <small>speed is approximate</small></h2><div id="prog" class="scroll"></div></div>
+      <div class="panel"><h2>Events</h2><ul id="feed" class="scroll"></ul></div>
+    </div>
+  </section>
 
-    <!-- Peer information -->
-    <h2>Connected Peers</h2>
+  <section id="replay" hidden>
+    <div id="drop" class="drop">
+      <b>Drop the peers' CSV logs here</b>
+      <span>logs\peer1.csv … logs\peer5.csv, copied from all laptops</span>
+      <button class="pill pickbtn">Choose files</button>
+    </div>
+    <div id="rview" class="view" hidden>
+      <div class="cards" id="rcards"></div>
+      <div class="row r1">
+        <div class="panel">
+          <h2>Transfers <small class="mono" id="rclock"></small></h2>
+          <svg id="rsw" viewBox="0 0 520 340"></svg>
+          <div class="ctl">
+            <button class="pill" id="play">Play</button>
+            <input id="scrub" type="range" min="0" max="1000" value="0">
+            <select id="spd"><option value="1">1×</option><option value="4">4×</option><option value="16">16×</option></select>
+            <button class="pill pickbtn">Load logs</button>
+          </div>
+        </div>
+        <div class="panel"><h2>Chunks by source</h2><div id="bars" class="scroll"></div></div>
+      </div>
+      <div class="row r2">
+        <div class="panel"><h2>Results</h2><div class="scroll"><table id="res"></table></div></div>
+        <div class="panel"><h2>Timeline <small>each peer starts at its own DOWNLOAD_START</small></h2><ul id="rfeed" class="scroll"></ul></div>
+      </div>
+    </div>
+  </section>
+</main>
 
-    <table>
-        <thead>
-            <tr>
-                <th>Peer ID</th>
-                <th>Host</th>
-                <th>Port</th>
-                <th>Type</th>
-                <th>Chunks Held</th>
-                <th>Status</th>
-            </tr>
-        </thead>
-
-        <tbody id="peer-table">
-            <tr>
-                <td colspan="6">Waiting for tracker data...</td>
-            </tr>
-        </tbody>
-    </table>
-
-    <p id="connection-status">Connecting to tracker...</p>
-    <p id="last-updated"></p>
-
-    <script>
-        // Tracker address can be supplied through the page URL.
-        // Example: index.html?tracker=192.168.1.20
-
-        const params = new URLSearchParams(location.search);
-        const TRACKER = params.get("tracker") || "127.0.0.1";
-
-        const STATUS_URL = `http://${TRACKER}:9001/status`;
-        const REFRESH_INTERVAL = 1000;
-
-        async function updateDashboard() {
-            const connectionStatus =
-                document.getElementById("connection-status");
-
-            const table = document.getElementById("peer-table");
-
-            try {
-                const response = await fetch(STATUS_URL, {
-                    signal: AbortSignal.timeout(2000)
-                });
-
-                if (!response.ok) {
-                    throw new Error(
-                        `Tracker returned HTTP ${response.status}`
-                    );
-                }
-
-                const data = await response.json();
-                const peers = data.peers || [];
-
-                // Restore table visibility after a successful fetch.
-                table.style.opacity = "1";
-
-                const alivePeers = peers.filter(peer => peer.alive);
-                const deadPeers = peers.filter(peer => !peer.alive);
-
-                // Update summary cards.
-                document.getElementById("total-peers").textContent =
-                    peers.length;
-
-                document.getElementById("alive-peers").textContent =
-                    alivePeers.length;
-
-                document.getElementById("dead-peers").textContent =
-                    deadPeers.length;
-
-                // Update peer table.
-                table.innerHTML = "";
-
-                if (peers.length === 0) {
-                    table.innerHTML = `
-                        <tr>
-                            <td colspan="6">No peers registered.</td>
-                        </tr>
-                    `;
-                } else {
-                    peers.forEach(peer => {
-                        const row = document.createElement("tr");
-
-                        const values = [
-                            peer.peer_id,
-                            peer.host,
-                            peer.port,
-                            peer.is_seed ? "Seeder" : "Downloader",
-                            peer.chunks_held
-                        ];
-
-                        values.forEach(value => {
-                            const cell = document.createElement("td");
-                            cell.textContent = value ?? "";
-                            row.appendChild(cell);
-                        });
-
-                        const statusCell = document.createElement("td");
-
-                        statusCell.textContent =
-                            peer.alive ? "Alive" : "Dead";
-
-                        statusCell.className =
-                            peer.alive ? "status alive" : "status dead";
-
-                        row.appendChild(statusCell);
-                        table.appendChild(row);
-                    });
-                }
-
-                connectionStatus.textContent =
-                    "Connected to tracker";
-
-                connectionStatus.className = "";
-
-                document.getElementById("last-updated").textContent =
-                    "Last updated: " + new Date().toLocaleTimeString();
-
-            } catch (error) {
-                connectionStatus.textContent =
-                    "Tracker connection failed: " + error.message;
-
-                connectionStatus.className = "error";
-
-                // Fade old data so it is not mistaken for live information.
-                table.style.opacity = "0.4";
-            }
-        }
-
-        // Fetch peer information immediately.
-        updateDashboard();
-
-        // Refresh every second.
-        setInterval(updateDashboard, REFRESH_INTERVAL);
-    </script>
-
+<input id="file" type="file" accept=".csv" multiple hidden>
+<script src="app.js"></script>
 </body>
 </html>

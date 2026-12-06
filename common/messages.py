@@ -1,6 +1,5 @@
 
 # ============================================================
-## ============================================================
 # MESSAGE CONTRACT
 #
 # Tracker connections (REGISTER, HEARTBEAT, GET_PEERS) carry

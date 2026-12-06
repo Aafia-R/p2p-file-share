@@ -5,18 +5,18 @@ const qs = new URLSearchParams(location.search);
 const TRACKER = qs.get('tracker') || (['', 'localhost'].includes(location.hostname) ? '127.0.0.1' : location.hostname);
 const DEMO = qs.has('demo');
 const TOTAL = 256, MB = 0.25;
-const COLORS = ['#FF5C8D', '#E9D8C8', '#85A3B2', '#C2527F', '#4F7186'];
+const COLORS = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac'];
 const FALLBACK = { peer1: 'L1', peer2: 'L1', peer3: 'L2', peer4: 'L2', peer5: 'L3' };
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fmt = n => (+n || 0).toFixed(1);
 const fmtT = d => d.toLocaleTimeString([], { hour12: false });
 const chip = (c, i, t) => `<span class="chip ${c}"><i>${i}</i>${t}</span>`;
 const card = (l, n, s = '') => `<div class="card"><span>${l}</span><b>${n}</b><small>${s}</small></div>`;
-$('#trk').textContent = `tracker ${TRACKER}:9001${DEMO ? ' (demo data)' : ''}`;
+$('#trk').textContent = `${TRACKER}${DEMO ? ' · demo' : ''}`;
 
 let mode = 'live';
 const S = { cur: null, ghost: new Map(), hist: {}, events: [], ok: 0, down: false, restart: false };
-const ROLE = { seed: ['seed', '◆', 'Seeder'], done: ['ok', '✓', 'Complete, seeding'], dl: ['dl', '↓', 'Downloading, serving'], wait: ['wait', '◌', 'Waiting'] };
+const ROLE = { seed: ['seed', '◆', 'Seeder'], done: ['ok', '✓', 'Complete'], dl: ['dl', '↓', 'Downloading'], wait: ['wait', '◌', 'Waiting'] };
 const roleOf = p => p.is_seed ? 'seed' : p.chunks_held >= TOTAL ? 'done' : p.chunks_held > 0 ? 'dl' : 'wait';
 const ev = (k, i, t) => { S.events.unshift({ ts: new Date(), k, i, t }); S.events.length = Math.min(S.events.length, 200); };
 
@@ -80,31 +80,27 @@ function drawLive() {
   const age = (Date.now() - S.ok) / 1000;
   $('#live').classList.toggle('dim', S.down);
   $('#banner').hidden = !(S.down || S.restart);
-  $('#banner').textContent = S.down ? `Tracker unreachable at ${TRACKER}:9001. Showing the last data received.` : 'Tracker restarted. Waiting for peers to re-register.';
+  $('#banner').textContent = S.down ? `Tracker unreachable (${TRACKER}:9001)` : 'Tracker restarted';
   $('#dot').className = S.down ? 'bad' : 'ok';
   $('#connText').textContent = S.down ? 'Unreachable' : S.restart ? 'Waiting for peers' : 'Connected';
-  $('#age').textContent = S.ok ? `updated ${Math.floor(age)} s ago` : 'no data yet';
+  $('#age').textContent = S.ok ? `${Math.floor(age)} s ago` : '';
   $('#age').classList.toggle('stale', age > 3);
   if (mode !== 'live') return;
 
   const es = entries(), real = es.filter(p => p.st !== 'gone'), alive = real.filter(p => p.alive).length;
   const dls = real.filter(p => !p.is_seed && p.chunks_held > 0 && p.chunks_held < TOTAL).length;
-  $('#cards').innerHTML = card('Registered', real.length, 'peers on the tracker')
-    + card('Alive / dead', `${alive}<em>/ ${real.length - alive}</em>`, 'heartbeat within 15 s')
-    + card('Seeders', real.filter(p => p.is_seed).length, 'original source')
-    + card('Downloading', dls, 'also serving chunks')
-    + card('Complete', real.filter(p => !p.is_seed && p.chunks_held >= TOTAL).length, 'all chunks received');
+  $('#cards').innerHTML = card('Peers', real.length)
+    + card('Alive', `${alive}<em>/ ${real.length}</em>`)
+    + card('Seeders', real.filter(p => p.is_seed).length)
+    + card('Downloading', dls)
+    + card('Complete', real.filter(p => !p.is_seed && p.chunks_held >= TOTAL).length);
 
-  const hosts = [...new Set(es.map(p => p.host))].sort();
   let rows = '';
-  hosts.forEach((h, i) => {
-    rows += `<tr class="grp"><td colspan="5">Laptop ${i + 1}<span>${esc(h)}</span></td></tr>`;
-    es.filter(p => p.host === h).sort((a, b) => a.peer_id.localeCompare(b.peer_id)).forEach(p => {
+  es.slice().sort((a, b) => a.peer_id.localeCompare(b.peer_id, undefined, { numeric: true })).forEach(p => {
       const r = ROLE[roleOf(p)], pc = p.chunks_held / TOTAL * 100;
       const st = p.st === 'alive' ? chip('ok', '●', 'Alive') : p.st === 'dead' ? chip('dead', '✕', 'Dead') : chip('wait', '–', 'Removed');
       rows += `<tr class="${p.alive ? '' : 'off'}"><td class="mono">${esc(p.peer_id)}</td><td class="mono mute">${esc(p.host)}:${p.port}</td><td>${chip(r[0], r[1], r[2])}</td>`
         + `<td><div class="bar ${roleOf(p)}"><i style="width:${pc}%"></i></div><span class="n mono">${p.chunks_held}/${TOTAL}</span></td><td>${st}</td></tr>`;
-    });
   });
   $('#tbl').innerHTML = `<thead><tr><th>Peer</th><th>Address</th><th>Role</th><th>Chunks</th><th>Status</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="empty">No peers registered yet.</td></tr>'}</tbody>`;
 
@@ -113,7 +109,7 @@ function drawLive() {
   $('#prog').innerHTML = es.filter(p => !p.is_seed && p.st !== 'gone').map(p => {
     const pc = p.chunks_held / TOTAL * 100;
     return `<div class="pr"><div><b class="mono">${esc(p.peer_id)}</b><span class="mute mono">${Math.round(pc)}%</span></div><div class="bar ${roleOf(p)}"><i style="width:${pc}%"></i></div>`
-      + `<small class="mono mute">${p.chunks_held}/${TOTAL} chunks · ${p.chunks_held >= TOTAL ? 'complete' : p.alive ? `≈ ${speed(p.peer_id).toFixed(1)} MB/s` : 'no heartbeat'}</small></div>`;
+      + `<small class="mono mute">${p.chunks_held >= TOTAL ? 'done' : p.alive ? `${speed(p.peer_id).toFixed(1)} MB/s` : 'offline'}</small></div>`;
   }).join('') || '<p class="empty">No downloaders yet.</p>';
 
   $('#feed').innerHTML = S.events.map(e => `<li class="${e.k}"><time>${fmtT(e.ts)}</time><i>${e.i}</i><span>${esc(e.t)}</span></li>`).join('') || '<li class="empty">Waiting for activity…</li>';
@@ -121,14 +117,12 @@ function drawLive() {
 
 /* ---------- swarm drawing (shared by Live and Replay) ---------- */
 function swarm(svg, nodes, edges) {
-  const W = 520, H = 340, hs = [...new Set(nodes.map(n => n.host))].sort(), cw = W / Math.max(hs.length, 1), pos = {};
-  const ids = nodes.map(n => n.id).sort();
+  // all peers on one circle, in peer-id order
+  const W = 520, H = 340, pos = {};
+  const ids = nodes.map(n => n.id).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const rad = ids.length > 1 ? Math.min(W, H) / 2 - 52 : 0;
+  ids.forEach((id, i) => { const a = -Math.PI / 2 + i * 2 * Math.PI / ids.length; pos[id] = { x: W / 2 + rad * Math.cos(a), y: H / 2 - 6 + rad * Math.sin(a) }; });
   let g = `<defs>${COLORS.map((c, i) => `<marker id="ah${i}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="${c}"/></marker>`).join('')}</defs>`;
-  hs.forEach((h, i) => {
-    const list = nodes.filter(n => n.host === h).sort((a, b) => a.id.localeCompare(b.id));
-    g += `<rect class="box" x="${i * cw + 8}" y="8" width="${cw - 16}" height="${H - 16}" rx="14"/><text class="lbl" x="${i * cw + cw / 2}" y="30" text-anchor="middle">Laptop ${i + 1}</text>`;
-    list.forEach((n, j) => pos[n.id] = { x: i * cw + cw / 2, y: 48 + (j + .5) * (H - 60) / list.length });
-  });
   const mx = Math.max(1, ...edges.map(e => e.n));
   for (const e of edges) {
     const a = pos[e.a], b = pos[e.b]; if (!a || !b) continue;
@@ -230,10 +224,10 @@ function drawReplay() {
   const vis = R.marks.filter(m => m.t <= rt), key = shown + '|' + vis.length;
   if (key === rkey) return; rkey = key;
   const dls = ids.filter(i => !R.peers[i].seed), fin = id => R.peers[id].end && rt >= R.peers[id].end.t ? R.peers[id].end : null;
-  $('#rcards').innerHTML = card('Peers', ids.length, `${dls.length} downloaders`)
-    + card('Chunk transfers', shown, `of ${R.recv.length} logged`)
-    + card('Timeline', `${fmt(rt)}<em>s</em>`, `of ${fmt(R.dur)} s`)
-    + card('Files verified', `${dls.filter(i => fin(i)?.ok).length}<em>/ ${dls.length}</em>`, 'whole-file SHA-256');
+  $('#rcards').innerHTML = card('Peers', ids.length)
+    + card('Chunks', `${shown}<em>/ ${R.recv.length}</em>`)
+    + card('Time', `${fmt(rt)}<em>s</em>`)
+    + card('Verified', `${dls.filter(i => fin(i)?.ok).length}<em>/ ${dls.length}</em>`);
   $('#bars').innerHTML = `<div class="legend">${ids.map((id, i) => `<span><u style="background:${COLORS[i % 5]}"></u>${id}</span>`).join('')}<span><u class="disk"></u>on disk</span></div>`
     + dls.map(id => {
       const from = ids.filter(s => src[id][s]);
@@ -241,9 +235,9 @@ function drawReplay() {
         + `<div class="bar stack"><i class="disk" style="width:${R.peers[id].have / TOTAL * 100}%"></i>${from.map(s => `<i style="width:${src[id][s] / TOTAL * 100}%;background:${COLORS[ids.indexOf(s) % 5]}"></i>`).join('')}</div>`
         + `<small class="mono mute">${from.map(s => `${s} ${src[id][s]}`).join(' · ') || '–'}</small></div>`;
     }).join('');
-  $('#res').innerHTML = `<thead><tr><th>Peer</th><th>Transfer time</th><th>File check</th></tr></thead><tbody>${dls.map(id => {
+  $('#res').innerHTML = `<thead><tr><th>Peer</th><th>Time</th><th>File</th></tr></thead><tbody>${dls.map(id => {
     const e = fin(id);
-    return `<tr><td class="mono">${id}</td><td class="mono">${e && !e.fail ? fmt(e.secs) + ' s' : '–'}</td><td>${e ? (e.fail ? chip('dead', '✕', 'Download failed') : e.ok ? chip('ok', '✓', 'File verified') : chip('dead', '✕', 'Not verified')) : chip('wait', '…', 'Running')}</td></tr>`;
+    return `<tr><td class="mono">${id}</td><td class="mono">${e && !e.fail ? fmt(e.secs) + ' s' : '–'}</td><td>${e ? (e.fail ? chip('dead', '✕', 'Failed') : e.ok ? chip('ok', '✓', 'Verified') : chip('dead', '✕', 'Not verified')) : chip('wait', '…', 'Running')}</td></tr>`;
   }).join('')}</tbody>`;
   $('#rfeed').innerHTML = vis.slice().reverse().map(m => `<li class="${m.k}"><time>${fmt(m.t)} s</time><i>${m.i}</i><span>${esc(m.txt)}</span></li>`).join('') || '<li class="empty">Press Play.</li>';
 }
@@ -253,8 +247,7 @@ function setMode(m) {
   mode = m;
   document.querySelectorAll('.nav').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
   $('#live').hidden = m !== 'live'; $('#replay').hidden = m !== 'replay';
-  $('#title').textContent = m === 'live' ? 'Live swarm' : 'Run replay';
-  $('#sub').textContent = m === 'live' ? 'Tracker data, refreshed every second' : 'Rebuilt from the peers’ CSV logs';
+  $('#title').textContent = m === 'live' ? 'Live' : 'Replay';
   rkey = ''; if (m === 'live') drawLive();
 }
 document.querySelectorAll('.nav').forEach(b => b.onclick = () => setMode(b.dataset.mode));

@@ -25,7 +25,7 @@ The system contains:
 1. **Tracker:** Maintains information about active peers and helps peers discover one another.
 2. **Seeder:** Initially possesses the complete file and makes its chunks available.
 3. **Downloaders:** Obtain chunks from available peers and reconstruct the original file.
-4. **Dashboard:** Displays registered peers, whether each is alive or dead, and how many chunks each holds (see [Network Monitoring Dashboard](#network-monitoring-dashboard)).
+4. **Dashboard:** Shows the peers live (role, chunks held, alive or dead) and replays finished runs from the peers' logs (see [Network Monitoring Dashboard](#network-monitoring-dashboard)).
 
 The tracker coordinates peer discovery, but file data is transferred directly between peers.
 
@@ -86,7 +86,9 @@ p2p-file-share/
 │   └── tracker.py
 │
 ├── dashboard/
-│   └── index.html
+│   ├── index.html
+│   ├── app.js
+│   └── styles.css
 │
 ├── peer/
 │   ├── peer.py
@@ -669,13 +671,7 @@ The current tracker implementation accepts connections on `0.0.0.0` and uses a s
 
 The tracker also serves a `/status` JSON endpoint on port 9001, which the web dashboard (`dashboard/index.html`) reads once per second.
 
-The dashboard currently displays:
-
-- Registered peers, with ID, IP address, port and type (seeder or downloader).
-- The number of chunks each peer holds.
-- Each peer's status, with dead peers in red.
-
-Not yet implemented (the `/status` API does not provide this data): per-chunk availability, a 256-box chunk grid, and transfer speeds. See [Network Monitoring Dashboard](#network-monitoring-dashboard).
+The dashboard shows each peer's role, chunk count and alive or dead status live, and can replay a finished run from the peers' CSV logs. See [Network Monitoring Dashboard](#network-monitoring-dashboard).
 
 ## 7. Experiments
 
@@ -1285,66 +1281,28 @@ The bad peer is not banned permanently. If it is dropped after repeated failures
 ---
 ### Network Monitoring Dashboard
 
-The project includes a browser-based dashboard for monitoring the P2P network using the tracker's HTTP status API.
+A browser dashboard for watching the swarm. It is plain HTML, CSS and JavaScript (`dashboard/index.html`, `app.js`, `styles.css`) and needs no server or installation: open `index.html` in a browser.
 
-**File:** `dashboard/index.html`
+It has two views:
 
-**Features:**
-- Displays the total number of registered peers.
-- Shows active and dead peer counts.
-- Displays peer ID, IP address, port, peer type, and number of chunks held.
-- Distinguishes seeders from downloaders.
-- Automatically refreshes peer information every second.
-- Accepts a configurable tracker IP through the page URL.
-- Displays connection errors when the tracker is unavailable.
-- Fades previously displayed peer information when a request fails, preventing stale data from appearing live.
-- Uses a 2-second request timeout.
+- **Live**: reads the tracker's `http://<tracker-ip>:9001/status` once per second (2-second timeout) and shows how many peers are registered, alive, seeding, downloading and complete; a table of peers with address, role, a chunk progress bar and alive or dead status; a picture of the swarm; and an event list (peer joined, started receiving, finished, marked dead, returned, tracker unreachable). When the tracker cannot be reached, the last data stays visible but faded, with a warning.
+- **Replay**: drop the peers' CSV logs (`logs\peerN.csv`, copied from all laptops, or the `.csv` files of one run in `experiments/results/.../logs/<run>/`) onto the page, or use **Load logs**. The dashboard rebuilds the run from the logs: which peer sent how many chunks to which, each downloader's sources, failed and rejected chunks, dropped and revived peers, and each download's time and file check. Play, pause, scrub and speed up (1×, 4×, 16×). Every peer's timeline starts at its own `DOWNLOAD_START`, because the laptops' clocks are not synchronised.
 
-**Running the dashboard:**
-
-1. Start the tracker:
+**Running it:**
 
 ```powershell
 python -m tracker.tracker
 ```
 
-2. Open `dashboard/index.html` in a web browser.
-
-Alternatively, from the project root:
-
 ```powershell
 start .\dashboard\index.html
 ```
 
-**Connecting to a tracker on another laptop:**
+For a tracker on another laptop, add its LAN IP to the address: `index.html?tracker=192.168.1.20`. Port `9001` must be reachable through that laptop's firewall.
 
-```text
-index.html?tracker=192.168.1.20
-```
+Add `?demo=1` to see the dashboard with made-up data and no tracker, for example to check it before a demo: `index.html?demo=1`.
 
-Replace the example IP with the tracker machine's LAN IP address. Port `9001` must be reachable through the firewall.
-
-**Data source:**
-
-The dashboard retrieves JSON data from:
-
-```text
-http://<tracker-ip>:9001/status
-```
-
-It uses the following peer fields:
-- `peer_id`
-- `host`
-- `port`
-- `is_seed`
-- `chunks_held`
-- `alive`
-
-**Current limitations:**
-
-The dashboard currently monitors peer registration and availability. Download progress, transfer speeds, and exact chunk availability positions are not yet displayed because the current tracker status API does not provide those details.
-
-The dashboard uses plain HTML, CSS, and JavaScript. Its visual styling can be improved independently without changing the tracker API.
+**Limitation:** the tracker's `/status` reports how many chunks each peer holds, not which ones, so the Live view shows progress per peer but not chunk positions. Download speed in the Live view is estimated from that count. Replay shows the exact transfers, because it reads the peers' own logs.
 
 ---
 

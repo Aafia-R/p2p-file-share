@@ -32,6 +32,7 @@ Needs data/testfile.bin and data/manifest.json (made by tools/make_manifest.py).
 """
 
 import argparse
+import contextlib
 import os
 import shutil
 import socket
@@ -49,7 +50,8 @@ from peer import chunk_store
 
 serving = set()           # chunk ids this seeder is willing to serve
 sent_count = 0            # chunks sent so far (for --die-after)
-count_lock = threading.Lock()
+sent_count_lock = threading.Lock()
+count_lock = threading.Lock()   # with --die-after: one chunk send at a time
 GET_PEERS_EVERY = 10      # seconds between registration checks
 
 
@@ -118,19 +120,24 @@ def handle(conn, args, peer_dir):
                     error(conn, "not_found")
                 else:
                     time.sleep(args.delay)
-                    M.send_message(conn, {"type": M.CHUNK, "chunk_id": n}, data)
-                    with count_lock:
-                        sent_count += 1
-                        total = sent_count
-                    print(f"sent chunk {n} ({total} so far)", flush=True)
-                    if args.die_after and total >= args.die_after:
-                        # flush=True: os._exit() does not flush buffered output
-                        print(f"--die-after {args.die_after} reached: crashing now",
-                              flush=True)
-                        conn.close()
-                        if args.clean_on_exit:
-                            shutil.rmtree(peer_dir, ignore_errors=True)
-                        os._exit(1)   # abrupt death, no clean shutdown
+                    # With --die-after, send and count under the lock, so two
+                    # connections can never both send before the count is
+                    # checked: EXACTLY die_after chunks go out, then it crashes.
+                    lock = count_lock if args.die_after else contextlib.nullcontext()
+                    with lock:
+                        M.send_message(conn, {"type": M.CHUNK, "chunk_id": n}, data)
+                        with sent_count_lock:
+                            sent_count += 1
+                            total = sent_count
+                        print(f"sent chunk {n} ({total} so far)", flush=True)
+                        if args.die_after and total >= args.die_after:
+                            # flush=True: os._exit() does not flush buffered output
+                            print(f"--die-after {args.die_after} reached: crashing now",
+                                  flush=True)
+                            conn.close()
+                            if args.clean_on_exit:
+                                shutil.rmtree(peer_dir, ignore_errors=True)
+                            os._exit(1)   # abrupt death, no clean shutdown
         else:
             error(conn, "bad_request")
 

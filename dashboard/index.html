@@ -8,7 +8,7 @@
 </head>
 <body>
 <aside class="side">
-  <div class="brand"><span class="orb"></span><div><b>P2P Swarm</b><small>EE 347 · Computer Networks</small></div></div>
+  <div class="brand"><b>P2P Swarm</b></div>
   <nav>
     <button class="nav on" data-mode="live">Live</button>
     <button class="nav" data-mode="replay">Replay</button>
@@ -18,7 +18,7 @@
 
 <main>
   <header>
-    <div><h1 id="title">Live swarm</h1><p id="sub">Tracker data, refreshed every second</p></div>
+    <h1 id="title">Live</h1>
     <div class="meta"><span id="trk"></span><span id="age"></span></div>
   </header>
   <div id="banner" hidden></div>
@@ -27,18 +27,17 @@
     <div class="cards" id="cards"></div>
     <div class="row r1">
       <div class="panel"><h2>Peers</h2><div class="scroll"><table id="tbl"></table></div></div>
-      <div class="panel"><h2>Swarm <small>grouped by laptop</small></h2><svg id="sw" viewBox="0 0 520 340"></svg></div>
+      <div class="panel"><h2>Swarm</h2><svg id="sw" viewBox="0 0 520 340"></svg></div>
     </div>
     <div class="row r2">
-      <div class="panel"><h2>Downloads <small>speed is approximate</small></h2><div id="prog" class="scroll"></div></div>
+      <div class="panel" hidden><h2>Downloads</h2><div id="prog" class="scroll"></div></div>
       <div class="panel"><h2>Events</h2><ul id="feed" class="scroll"></ul></div>
     </div>
   </section>
 
   <section id="replay" hidden>
     <div id="drop" class="drop">
-      <b>Drop the peers' CSV logs here</b>
-      <span>logs\peer1.csv … logs\peer5.csv, copied from all laptops</span>
+      <b>Drop CSV logs here</b>
       <button class="pill pickbtn">Choose files</button>
     </div>
     <div id="rview" class="view" hidden>
@@ -54,11 +53,11 @@
             <button class="pill pickbtn">Load logs</button>
           </div>
         </div>
-        <div class="panel"><h2>Chunks by source</h2><div id="bars" class="scroll"></div></div>
+        <div class="panel"><h2>Sources</h2><div id="bars" class="scroll"></div></div>
       </div>
       <div class="row r2">
         <div class="panel"><h2>Results</h2><div class="scroll"><table id="res"></table></div></div>
-        <div class="panel"><h2>Timeline <small>each peer starts at its own DOWNLOAD_START</small></h2><ul id="rfeed" class="scroll"></ul></div>
+        <div class="panel"><h2>Events</h2><ul id="rfeed" class="scroll"></ul></div>
       </div>
     </div>
   </section>

@@ -4,7 +4,9 @@ import socket
 import struct
 import tempfile
 import threading
+import time
 import unittest
+from unittest import mock
 
 from common.messages import (
     CHUNK, ERROR, GET_MANIFEST, HAVE, MANIFEST, REQUEST_CHUNK,
@@ -14,9 +16,21 @@ from peer import chunk_store, logger, upload
 
 
 def request(port, header):
+    """Old style: one request on a fresh connection, then close."""
     with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
         send_message(s, header)
         return receive_message(s)
+
+
+def connect(port):
+    """Open a connection that the test keeps using for several requests."""
+    return socket.create_connection(("127.0.0.1", port), timeout=5)
+
+
+def exchange(sock, header):
+    """One request and its reply on an already open connection."""
+    send_message(sock, header)
+    return receive_message(sock)
 
 
 class TestUploadServer(unittest.TestCase):
@@ -137,6 +151,88 @@ class TestUploadServer(unittest.TestCase):
             self.assertEqual(header["reason"], "not_found")
         finally:
             server.stop()
+
+    # ------------------------------------------------ reused connections
+    def test_two_chunk_requests_on_one_connection(self):
+        with connect(self.port) as s:
+            header, data = exchange(s, {"type": REQUEST_CHUNK, "chunk_id": 3})
+            self.assertEqual(header["type"], CHUNK)
+            self.assertEqual(header["chunk_id"], 3)
+            self.assertEqual(data, b"three")
+            header, data = exchange(s, {"type": REQUEST_CHUNK, "chunk_id": 7})
+            self.assertEqual(header["type"], CHUNK)
+            self.assertEqual(header["chunk_id"], 7)
+            self.assertEqual(data, b"seven" * 1000)
+
+    def test_have_chunk_manifest_on_one_connection(self):
+        with connect(self.port) as s:
+            header, _ = exchange(s, {"type": HAVE})
+            self.assertEqual(header["type"], HAVE)
+            self.assertEqual(header["chunks"], [3, 7])
+
+            header, data = exchange(s, {"type": REQUEST_CHUNK, "chunk_id": 3})
+            self.assertEqual(header["type"], CHUNK)
+            self.assertEqual(data, b"three")
+
+            header, data = exchange(s, {"type": GET_MANIFEST})
+            self.assertEqual(header["type"], MANIFEST)
+            self.assertEqual(json.loads(data), self.manifest)
+
+    def test_old_style_client_one_request_then_close(self):
+        # Client sends one request and closes without waiting for the server.
+        with connect(self.port) as s:
+            send_message(s, {"type": REQUEST_CHUNK, "chunk_id": 3})
+            header, data = receive_message(s)
+        self.assertEqual(header["type"], CHUNK)
+        self.assertEqual(data, b"three")
+        # The server is still fine afterwards.
+        header, data = request(self.port, {"type": REQUEST_CHUNK, "chunk_id": 7})
+        self.assertEqual(data, b"seven" * 1000)
+
+    def test_error_reply_keeps_connection_open(self):
+        # Valid frame but bad content: ERROR bad_request, stream still in sync.
+        with connect(self.port) as s:
+            header, _ = exchange(s, {"type": "BOGUS"})
+            self.assertEqual(header["reason"], "bad_request")
+            header, _ = exchange(s, {"type": REQUEST_CHUNK, "chunk_id": 4})
+            self.assertEqual(header["reason"], "not_found")
+            header, data = exchange(s, {"type": REQUEST_CHUNK, "chunk_id": 3})
+            self.assertEqual(data, b"three")
+
+    def test_idle_connection_closed_after_timeout(self):
+        with mock.patch.object(upload, "IO_TIMEOUT", 0.3):
+            with connect(self.port) as s:
+                header, data = exchange(s, {"type": REQUEST_CHUNK, "chunk_id": 3})
+                self.assertEqual(data, b"three")
+                start = time.time()
+                # We send nothing more; the server must close the connection.
+                # ConnectionError = closed by the server (a socket.timeout here
+                # would mean the server did NOT close it, and fail the test).
+                with self.assertRaises(ConnectionError):
+                    receive_message(s)
+                self.assertLess(time.time() - start, 3)
+
+    def test_malformed_frame_gets_error_then_connection_closed(self):
+        with connect(self.port) as s:
+            header, _ = exchange(s, {"type": REQUEST_CHUNK, "chunk_id": 3})
+            self.assertEqual(header["type"], CHUNK)
+            s.sendall(struct.pack("!I", 5) + b"notjs")    # invalid JSON header
+            header, _ = receive_message(s)
+            self.assertEqual(header["type"], ERROR)
+            self.assertEqual(header["reason"], "bad_request")
+            with self.assertRaises(ConnectionError):      # server closed it
+                receive_message(s)
+
+    def test_stop_closes_idle_connection(self):
+        s = connect(self.port)
+        try:
+            header, data = exchange(s, {"type": REQUEST_CHUNK, "chunk_id": 3})
+            self.assertEqual(data, b"three")              # connection is now idle
+            self.server.stop()
+            with self.assertRaises(ConnectionError):
+                receive_message(s)
+        finally:
+            s.close()
 
 
 if __name__ == "__main__":

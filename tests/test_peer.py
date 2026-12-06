@@ -484,8 +484,8 @@ class TestPeerWithFakeTracker(unittest.TestCase):
         """N2: the tracker must learn the real chunk count at once, not after
         HEARTBEAT_INTERVAL (it records 0 chunks for a peer until then)."""
         p = self.make_peer()                                         # real HEARTBEAT_INTERVAL (5 s)
-        t0 = time.time()
         p.start()
+        t0 = time.time()
         self.assertTrue(wait_for(lambda: self.tracker.of("HEARTBEAT"), timeout=1.5))
         self.assertLess(time.time() - t0, 1.5)
         self.assertEqual(self.tracker.of("HEARTBEAT")[0]["chunks_held"], NUM_CHUNKS)

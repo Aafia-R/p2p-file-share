@@ -1,0 +1,11 @@
+[dl] running on port 19822. Ctrl+C to stop.
+downloading from 2 peer(s), 4 workers (0/256 chunks already here)
+  38/256 chunks
+  64/256 chunks
+  96/256 chunks
+  129/256 chunks
+  162/256 chunks
+  192/256 chunks
+  225/256 chunks
+download complete: transfer 12.274 s, total 12.34 s, whole-file hash MATCHES: C:\Users\hiaaf\AppData\Local\Temp\exp_s2_failure_ys3dlps4\data\dl\testfile.bin
+[dl] download verified, now seeding

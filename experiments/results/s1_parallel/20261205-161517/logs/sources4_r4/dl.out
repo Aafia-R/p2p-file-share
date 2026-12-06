@@ -1,0 +1,11 @@
+[dl] running on port 19874. Ctrl+C to stop.
+downloading from 4 peer(s), 8 workers (0/256 chunks already here)
+  36/256 chunks
+  74/256 chunks
+  100/256 chunks
+  128/256 chunks
+  168/256 chunks
+  196/256 chunks
+  236/256 chunks
+download complete: transfer 4.197 s, total 4.27 s, whole-file hash MATCHES: C:\Users\hiaaf\AppData\Local\Temp\exp_s1_parallel_nk3h2f47\data\dl\testfile.bin
+[dl] download verified, now seeding

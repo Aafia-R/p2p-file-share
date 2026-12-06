@@ -1,0 +1,11 @@
+[dl] running on port 19752. Ctrl+C to stop.
+downloading from 2 peer(s), 4 workers (0/256 chunks already here)
+  38/256 chunks
+  64/256 chunks
+  96/256 chunks
+  130/256 chunks
+  162/256 chunks
+  196/256 chunks
+  228/256 chunks
+download complete: transfer 8.3 s, total 8.369 s, whole-file hash MATCHES: C:\Users\hiaaf\AppData\Local\Temp\exp_s4_corrupt_l04m6tur\data\dl\testfile.bin
+[dl] download verified, now seeding

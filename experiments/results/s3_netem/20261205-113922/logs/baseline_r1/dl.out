@@ -1,0 +1,11 @@
+[dl] running on port 19722. Ctrl+C to stop.
+downloading from 2 peer(s), 4 workers (0/256 chunks already here)
+  36/256 chunks
+  68/256 chunks
+  101/256 chunks
+  132/256 chunks
+  164/256 chunks
+  196/256 chunks
+  228/256 chunks
+download complete: transfer 8.243 s, total 8.294 s, whole-file hash MATCHES: /tmp/exp_s3_netem_vdm0spjc/data/dl/testfile.bin
+[dl] download verified, now seeding

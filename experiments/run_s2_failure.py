@@ -7,10 +7,10 @@ Three scenarios, each with 1 downloader:
 
   baseline   2 seeders, nothing fails. The reference time.
   crash      2 seeders. When the downloader has --kill-at of the file
-             (default half), seeder s2 is killed (hard stop, like a crash or
-             a pulled cable). s1 must deliver the rest.
+             (default half), seeder peer2 is killed (hard stop, like a crash
+             or a pulled cable). peer1 must deliver the rest.
              Measured: extra time vs baseline, and how long until the
-             downloader drops s2 (PEER_DROPPED).
+             downloader drops peer2 (PEER_DROPPED).
   outage     1 seeder only. At --kill-at it is killed, stays down for
              --outage seconds (default 20), then restarts on the same port.
              While it is down no source exists, so the download stalls.
@@ -38,54 +38,57 @@ def first_chunk_after(events, ts):
 
 
 def run_baseline(run, args):
-    for sid in ("s1", "s2"):
+    for sid in ("peer1", "peer2"):
         run.start_peer(sid, seed=True, upload_rate=args.upload_rate)
-    run.wait_registered(["s1", "s2"])
-    run.start_peer("dl", upload_rate=args.upload_rate)
-    return run.wait_finished("dl", args.timeout), {}
+    run.wait_registered(["peer1", "peer2"])
+    run.start_peer("peer3", upload_rate=args.upload_rate)
+    return run.wait_finished("peer3", args.timeout), {"downloader": "peer3"}
 
 
 def run_crash(run, args, kill_at):
-    for sid in ("s1", "s2"):
+    for sid in ("peer1", "peer2"):
         run.start_peer(sid, seed=True, upload_rate=args.upload_rate)
-    run.wait_registered(["s1", "s2"])
-    run.start_peer("dl", upload_rate=args.upload_rate)
-    run.wait_progress("dl", kill_at, args.timeout)
-    run.kill("s2")
-    killed = run.marks["killed_s2"]
-    summary = run.wait_finished("dl", args.timeout)
+    run.wait_registered(["peer1", "peer2"])
+    run.start_peer("peer3", upload_rate=args.upload_rate)
+    run.wait_progress("peer3", kill_at, args.timeout)
+    run.kill("peer2")
+    killed = run.marks["killed_peer2"]
+    summary = run.wait_finished("peer3", args.timeout)
 
-    events = run.events("dl")
+    events = run.events("peer3")
     dropped = next((e["ts"] for e in events if e["type"] == "PEER_DROPPED"
-                    and e["d"].get("peer") == "s2" and e["ts"] >= killed), None)
+                    and e["d"].get("peer") == "peer2" and e["ts"] >= killed), None)
     after = [e for e in events if e["type"] == "CHUNK_RECEIVED" and e["ts"] > killed]
     extra = {
+        "downloader": "peer3",
         "chunks_before_kill": sum(1 for e in events
                                   if e["type"] == "CHUNK_RECEIVED" and e["ts"] <= killed),
         "detect_s": round(dropped - killed, 3) if dropped else None,
-        "chunks_after_kill_from_s1": sum(1 for e in after if e["d"].get("from") == "s1"),
-        "failed_requests_to_s2": sum(1 for e in events if e["type"] == "CHUNK_FAILED"
-                                     and e["d"].get("from") == "s2" and e["ts"] >= killed),
+        "chunks_after_kill_from_peer1": sum(1 for e in after if e["d"].get("from") == "peer1"),
+        "failed_requests_to_peer2": sum(1 for e in events if e["type"] == "CHUNK_FAILED"
+                                        and e["d"].get("from") == "peer2" and e["ts"] >= killed),
         "kill_after_s": round(killed - summary["start_ts"], 3),    # for the timeline graph
     }
     return summary, extra
 
 
 def run_outage(run, args, kill_at):
-    run.start_peer("s1", seed=True, upload_rate=args.upload_rate)
-    run.wait_registered(["s1"])
-    run.start_peer("dl", upload_rate=args.upload_rate)
-    run.wait_progress("dl", kill_at, args.timeout)
-    run.kill("s1")
-    killed = run.marks["killed_s1"]
+    run.start_peer("peer1", seed=True, upload_rate=args.upload_rate)
+    run.wait_registered(["peer1"])
+    run.start_peer("peer2", upload_rate=args.upload_rate)
+    run.wait_progress("peer2", kill_at, args.timeout)
+    run.kill("peer1")
+    killed = run.marks["killed_peer1"]
     time.sleep(args.outage)
-    run.start_peer("s1", seed=True, upload_rate=args.upload_rate)   # same port as before
+    run.start_peer("peer1", seed=True, upload_rate=args.upload_rate)   # same port as before
     restarted = time.time()
-    summary = run.wait_finished("dl", args.timeout)
+    summary = run.wait_finished("peer2", args.timeout)
 
-    events = run.events("dl")
+    events = run.events("peer2")
     resumed = first_chunk_after(events, killed)
     extra = {
+        "downloader": "peer2",
+        "downloader": "peer3",
         "chunks_before_kill": sum(1 for e in events
                                   if e["type"] == "CHUNK_RECEIVED" and e["ts"] <= killed),
         "outage_s": args.outage,

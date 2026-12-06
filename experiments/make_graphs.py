@@ -114,7 +114,8 @@ def s2(folder):
     runs = {r["scenario"]: r for r in read_csv(os.path.join(folder, "runs.csv")) if r["repeat"] == "1"}
     fig, ax = plt.subplots(figsize=(7, 3.8))
     for i, scenario in enumerate(r["scenario"] for r in summary):
-        events = lab.read_events(os.path.join(folder, "logs", f"{scenario}_r1", "dl.csv"))
+        downloader = runs.get(scenario, {}).get("downloader") or "dl"   # older results used "dl"
+        events = lab.read_events(os.path.join(folder, "logs", f"{scenario}_r1", f"{downloader}.csv"))
         start = next((e["ts"] for e in events if e["type"] == "DOWNLOAD_START"), None)
         if start is None:
             continue

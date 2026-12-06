@@ -709,9 +709,11 @@ Generate the test data first (see [Quick Start](#quick-start-one-machine)), then
 
 Every script has `--help`. Common options: `--repeats N`, `--upload-rate MiB/s`, `--timeout s`.
 
+Peers are named as in the real deployment: seeders `peer1`, `peer2`, …, then the downloader (for example `peer3` after two seeders), and `bad_peer` for the corrupting peer in S4.
+
 ### S1: Parallel Downloading
 
-One downloader and k seeders, k = 1, 2, 3 and 4 (`--sources`). The **baseline is 1 source**, an ordinary client-server download. With k sources the ideal is k times faster. `summary.csv` reports the speedup and the efficiency (speedup / k).
+k seeders (`peer1` … `peerk`, k = 1, 2, 3 and 4, `--sources`) and one downloader, the next peer number (`peer2` … `peer5`). The **baseline is 1 source**, an ordinary client-server download. With k sources the ideal is k times faster. `summary.csv` reports the speedup and the efficiency (speedup / k).
 
 ### S2: Peer Failure
 
@@ -720,7 +722,7 @@ One downloader, three scenarios (`--scenarios`):
 | Scenario | What happens | Measured |
 |---|---|---|
 | `baseline` | 2 seeders, nothing fails | reference time |
-| `crash` | 2 seeders; at half the file (`--kill-at 0.5`) seeder `s2` is killed (hard stop, like a crash) | extra time, time until the downloader drops `s2` (`detect_s`) |
+| `crash` | 2 seeders; at half the file (`--kill-at 0.5`) seeder `peer2` is killed (hard stop, like a crash) | extra time, time until the downloader drops `peer2` (`detect_s`) |
 | `outage` | 1 seeder only; at half the file it is killed, stays down for `--outage` seconds (default 20), then restarts on the same port | stall (`stall_s`) and time from restart to the next chunk (`recovery_s`) |
 
 Keep `--outage` well below 100 s: a download gives up after 120 s without a new chunk (see [Download Recovery and Chunk Ordering](#download-recovery-and-chunk-ordering)).
@@ -1024,10 +1026,11 @@ The project's `.gitignore` includes:
 __pycache__/
 *.py[cod]
 
-# Local runtime data
-data/
-logs/
-captures/
+# Local runtime data (only the top-level folders: the logs saved
+# inside experiments/results/ are evidence and ARE committed)
+/data/
+/logs/
+/captures/
 
 # Virtual environments
 .venv/

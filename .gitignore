@@ -2,10 +2,11 @@
 __pycache__/
 *.py[cod]
 
-# Local runtime data
-data/
-logs/
-captures/
+# Local runtime data (only the top-level folders: the logs saved
+# inside experiments/results/ are evidence and ARE committed)
+/data/
+/logs/
+/captures/
 
 # Virtual environments
 .venv/

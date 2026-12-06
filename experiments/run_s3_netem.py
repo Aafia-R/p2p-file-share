@@ -103,13 +103,13 @@ def run_inside(args):
                 for name in args.conditions:
                     delay, loss = CONDITIONS[name]
                     with session.run(name, repeat) as run:
-                        for sid in ("s1", "s2"):
+                        for sid in ("peer1", "peer2"):
                             run.start_peer(sid, seed=True, upload_rate=args.upload_rate)
-                        run.wait_registered(["s1", "s2"])
+                        run.wait_registered(["peer1", "peer2"])
                         netem(delay, loss)                    # whole download under the condition
                         try:
-                            run.start_peer("dl", upload_rate=args.upload_rate)
-                            summary = run.wait_finished("dl", args.timeout)
+                            run.start_peer("peer3", upload_rate=args.upload_rate)
+                            summary = run.wait_finished("peer3", args.timeout)
                         finally:
                             netem(0, 0)
                     row = lab.run_row(NAME, name, repeat, summary, condition=name,

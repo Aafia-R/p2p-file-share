@@ -3,7 +3,8 @@
 Question: how much faster is a download when more peers send chunks at the
 same time?
 
-Setup per run: 1 downloader and k seeders (k = 1, 2, 3, 4). Every peer's
+Setup per run: k seeders peer1..peerk (k = 1, 2, 3, 4) and 1 downloader,
+the next peer number (peer2 ... peer5). Every peer's
 upload is limited to --upload-rate MiB/s (default 4), so one source alone is
 the bottleneck. BASELINE = 1 source (an ordinary client-server download).
 Ideal result: k sources -> k times faster. The measured speedup shows how
@@ -40,13 +41,15 @@ def main():
             print(f"repeat {repeat}/{args.repeats}")
             for k in args.sources:
                 with session.run(f"sources{k}", repeat) as run:
-                    seeders = [f"s{i}" for i in range(1, k + 1)]
+                    seeders = [f"peer{i}" for i in range(1, k + 1)]
+                    downloader = f"peer{k + 1}"
                     for sid in seeders:
                         run.start_peer(sid, seed=True, upload_rate=args.upload_rate)
                     run.wait_registered(seeders)
-                    run.start_peer("dl", upload_rate=args.upload_rate)
-                    summary = run.wait_finished("dl", args.timeout)
-                row = lab.run_row(NAME, f"{k} source(s)", repeat, summary, sources=k)
+                    run.start_peer(downloader, upload_rate=args.upload_rate)
+                    summary = run.wait_finished(downloader, args.timeout)
+                row = lab.run_row(NAME, f"{k} source(s)", repeat, summary, sources=k,
+                                 downloader=downloader)
                 rows.append(row)
                 lab.print_run(row)
 

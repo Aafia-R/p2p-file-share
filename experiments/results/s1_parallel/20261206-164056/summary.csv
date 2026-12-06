@@ -1,0 +1,5 @@
+sources,runs,ok_runs,seconds_mean,seconds_std,seconds_min,seconds_max,throughput_mib_s_mean,throughput_mib_s_std,throughput_mib_s_min,throughput_mib_s_max,speedup_vs_1_source,efficiency
+1,5,5,16.396,0.049,16.344,16.454,3.904,0.012,3.89,3.916,1.0,1.0
+2,5,5,8.269,0.009,8.257,8.282,7.739,0.009,7.728,7.751,1.98,0.99
+3,5,5,5.595,0.015,5.582,5.616,11.439,0.031,11.396,11.465,2.93,0.98
+4,5,5,4.183,0.091,4.126,4.342,15.307,0.326,14.74,15.511,3.92,0.98

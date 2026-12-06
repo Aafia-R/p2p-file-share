@@ -20,11 +20,15 @@ How it works
       the stream out of sync); the next request opens a new one. It is KEPT
       after a correct ERROR "not_found" reply or a hash mismatch, because the
       reply itself was well-formed.
-    * A reused connection may already have been closed by the other side (the
-      server closes idle connections after 10 s, old-style peers close after
-      every reply). If that is detected BEFORE any reply byte arrives, the
-      request is repeated ONCE on a fresh connection and this is NOT counted
-      as a failure. A fresh connection that fails is a real failure.
+    * Before a reused connection is used, it is checked without waiting. If
+      the other side closed it on purpose (the server closes idle connections
+      after 10 s, old-style peers close after every reply), the worker simply
+      reconnects: nothing was sent, so it is NOT a failure. If it was reset
+      (on Windows a crashed peer process resets its connections), that is a
+      real failure at once, so a dead peer is detected without first spending
+      a reconnect attempt on it (refused connects take about 2 s on Windows).
+      If the peer closes the connection on purpose just as a request is sent,
+      the request is repeated ONCE on a fresh connection, not as a failure.
     * The worker closes its connection when it exits (peer dropped, download
       stopped, crash). Revived peers get new workers with new connections.
     * HAVE, GET_MANIFEST and tracker requests (GET_PEERS) still use one
@@ -266,6 +270,30 @@ class ChunkConnection:
                 pass
             self.sock = None
 
+    def state(self):
+        """Look at an open connection WITHOUT waiting, before reusing it:
+        "alive"   nothing has arrived: the peer still holds it open
+        "closed"  the peer closed it on purpose (FIN: idle timeout, or an
+                  old-style peer that closes after every reply), or a stray
+                  byte is waiting (the stream is out of sync). Reconnect.
+        "reset"   the connection was reset (RST). On Windows a peer process
+                  that crashes resets its connections, so the peer is gone."""
+        try:
+            self.sock.setblocking(False)
+            try:
+                self.sock.recv(1, socket.MSG_PEEK)
+            finally:
+                self.sock.setblocking(True)
+        except BlockingIOError:
+            return "alive"
+        except OSError:
+            return "reset"
+        return "closed"
+
+
+class _PoliteClose(ConnectionError):
+    """The peer closed the connection (FIN) before any reply byte arrived."""
+
 
 def fetch_chunk(peer, n, conn=None):
     """REQUEST_CHUNK. Returns (data, None) or (None, reason).
@@ -275,41 +303,53 @@ def fetch_chunk(peer, n, conn=None):
     it, a temporary connection is used and closed (one request, as before).
 
     Rules for a connection that is reused:
+      * BEFORE sending, the connection is checked without waiting
+        (ChunkConnection.state). Closed on purpose by the peer (idle timeout,
+        old-style peer) -> reconnect; nothing was sent, so this is NOT a
+        failure. Reset (the peer process crashed) -> a real failure at once,
+        without first spending a reconnect attempt on a dead peer.
       * timeout, connection error, malformed message, bad_reply -> the
         connection is closed (a late reply could break the stream order).
       * ERROR reply (e.g. not_found) -> the connection is kept.
-      * if the reused connection was already closed by the other side BEFORE
-        any reply byte arrived, the request is repeated ONCE on a fresh
-        connection. That is not a failure. A fresh connection is never
-        retried here: its failure is a real failure."""
+      * if the peer closes a reused connection on purpose just as the request
+        is sent (a race with the idle timeout), so it ends with a polite close
+        before any reply byte, the request is repeated ONCE on a fresh
+        connection. That is not a failure. A reset, or a failure on a fresh
+        connection, is a real failure and is never retried here."""
     own = conn is None
     if own:
         conn = ChunkConnection(peer["host"], peer["port"])
     request = {"type": M.REQUEST_CHUNK, "chunk_id": n}
     try:
         for attempt in (1, 2):
+            if conn.sock is not None:
+                state = conn.state()
+                if state == "reset":            # peer crashed: report it now
+                    conn.close()
+                    return None, "connection_error"
+                if state == "closed":           # closed on purpose while idle: just reconnect
+                    conn.close()
             was_open = conn.sock is not None    # True = reused connection
-            reply_started = False
             try:
                 if not was_open:
                     conn.open()
                 conn.sock.settimeout(CHUNK_READ_TIMEOUT)
                 M.send_message(conn.sock, request)
-                # Peek at the first reply byte WITHOUT removing it. If the peer
-                # closed the connection, recv returns b"" (or raises a reset
-                # error): then NO reply byte has arrived, so we know the
-                # connection was dead before our request could be answered.
+                # Peek at the first reply byte WITHOUT removing it. b"" means the
+                # peer closed the connection politely before answering.
                 if conn.sock.recv(1, socket.MSG_PEEK) == b"":
-                    raise ConnectionError("peer closed the connection before replying")
-                reply_started = True
+                    raise _PoliteClose("peer closed the connection before replying")
                 header, data = M.receive_message(conn.sock)
             except socket.timeout:
                 conn.close()
                 return None, "timeout"
-            except (OSError, ValueError):       # refused, reset, closed, broken message
+            except _PoliteClose:
                 conn.close()
-                if was_open and not reply_started and attempt == 1:
-                    continue                    # stale reused connection: retry once, fresh
+                if was_open and attempt == 1:
+                    continue                    # race with an idle close: retry once, fresh
+                return None, "connection_error"
+            except (OSError, ValueError):       # refused, reset, broken message
+                conn.close()
                 return None, "connection_error"
 
             if header["type"] == M.ERROR:       # well-formed: connection stays usable

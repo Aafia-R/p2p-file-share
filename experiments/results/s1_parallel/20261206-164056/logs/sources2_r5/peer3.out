@@ -1,0 +1,11 @@
+[peer3] running on port 19892. Ctrl+C to stop.
+downloading from 2 peer(s), 4 workers (0/256 chunks already here)
+  37/256 chunks
+  70/256 chunks
+  96/256 chunks
+  128/256 chunks
+  161/256 chunks
+  194/256 chunks
+  226/256 chunks
+download complete: transfer 8.269 s, total 8.413 s, whole-file hash MATCHES: C:\Users\hiaaf\AppData\Local\Temp\exp_s1_parallel_gybezhfw\data\peer3\testfile.bin
+[peer3] download verified, now seeding

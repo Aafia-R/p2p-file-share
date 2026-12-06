@@ -761,6 +761,33 @@ try:
     assert_each_chunk_once(base, "t28")
     print("TEST 28 OK: old-style peer (one reply per connection): correct file, no failures, peer not dropped")
 
+    # ---- 29. a crashed peer (connection RESET) is a failure at once, without a reconnect
+    #      attempt (a refused connect takes about 2 s on Windows)
+    crash_srv = socket.socket(); crash_srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    crash_srv.bind(("127.0.0.1", 19465)); crash_srv.listen(5)
+    accepted = []
+    def crash_serve():
+        c, _ = crash_srv.accept(); accepted.append(c)
+        h, _ = M.receive_message(c)
+        M.send_message(c, {"type": "CHUNK", "chunk_id": h["chunk_id"]}, testfile_chunk(h["chunk_id"]))
+        time.sleep(0.2)
+        crash_srv.close()                     # nothing listens any more, like a dead process
+        # close with SO_LINGER 0 sends a RESET, which is what a killed process does on Windows
+        c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        c.close()
+    threading.Thread(target=crash_serve, daemon=True).start()
+    conn = download.ChunkConnection("127.0.0.1", 19465)
+    data0, reason0 = download.fetch_chunk(peer(19465), 0, conn)
+    assert data0 == testfile_chunk(0) and reason0 is None, reason0
+    time.sleep(0.6)                           # the "crash" has happened by now
+    t0 = time.time()
+    data1, reason1 = download.fetch_chunk(peer(19465), 1, conn)
+    took = time.time() - t0
+    assert data1 is None and reason1 == "connection_error", reason1
+    assert took < 0.5, f"reset connection reported after {took:.2f} s (a reconnect was tried)"
+    assert conn.sock is None and len(accepted) == 1
+    print(f"TEST 29 OK: reset (crashed peer) reported as a failure in {took:.3f} s, no reconnect attempt")
+
     print("ALL DOWNLOAD TESTS PASSED")
 
 finally:

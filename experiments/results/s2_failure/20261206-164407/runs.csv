@@ -1,0 +1,16 @@
+experiment,config,repeat,scenario,downloader,ok,seconds,throughput_mib_s,chunks_received,already_had,chunks_by_source,hash_failures,other_failures,failure_reasons,peers_dropped,peers_revived,longest_gap_s,fail_reason,chunks_before_kill,detect_s,chunks_after_kill_from_peer1,failed_requests_to_peer2,kill_after_s,outage_s,stall_s,recovery_s,restart_after_s
+s2_failure,baseline,1,baseline,peer3,True,8.299,7.712,256,0,"{""peer1"": 128, ""peer2"": 128}",0,0,{},0,0,0.118,,,,,,,,,,
+s2_failure,crash,1,crash,peer3,True,12.188,5.251,256,0,"{""peer1"": 191, ""peer2"": 65}",0,4,"{""connection_error"": 4}",1,0,0.097,,130,2.035,126,2,4.226,,,,
+s2_failure,outage,1,outage,peer2,True,41.647,1.537,256,0,"{""peer1"": 256}",0,7,"{""connection_error"": 7}",1,1,25.235,,129,,,,8.22,20,25.206,5.193,28.233
+s2_failure,baseline,2,baseline,peer3,True,8.286,7.724,256,0,"{""peer1"": 128, ""peer2"": 128}",0,0,{},0,0,0.088,,,,,,,,,,
+s2_failure,crash,2,crash,peer3,True,12.231,5.233,256,0,"{""peer1"": 190, ""peer2"": 66}",0,4,"{""connection_error"": 4}",1,0,0.113,,131,2.037,125,2,4.199,,,,
+s2_failure,outage,2,outage,peer2,True,41.578,1.539,256,0,"{""peer1"": 256}",0,7,"{""connection_error"": 7}",1,1,25.218,,128,,,,8.225,20,25.144,5.131,28.238
+s2_failure,baseline,3,baseline,peer3,True,8.287,7.723,256,0,"{""peer1"": 128, ""peer2"": 128}",0,0,{},0,0,0.073,,,,,,,,,,
+s2_failure,crash,3,crash,peer3,True,12.277,5.213,256,0,"{""peer1"": 192, ""peer2"": 64}",0,4,"{""connection_error"": 4}",1,0,0.096,,129,2.032,127,2,4.145,,,,
+s2_failure,outage,3,outage,peer2,True,41.537,1.541,256,0,"{""peer1"": 256}",0,7,"{""connection_error"": 7}",1,1,25.144,,129,,,,8.22,20,25.116,5.105,28.231
+s2_failure,baseline,4,baseline,peer3,True,8.302,7.709,256,0,"{""peer1"": 128, ""peer2"": 128}",0,0,{},0,0,0.088,,,,,,,,,,
+s2_failure,crash,4,crash,peer3,True,12.296,5.205,256,0,"{""peer1"": 192, ""peer2"": 64}",0,4,"{""connection_error"": 4}",1,0,0.093,,129,2.019,127,2,4.158,,,,
+s2_failure,outage,4,outage,peer2,True,41.518,1.542,256,0,"{""peer1"": 256}",0,7,"{""connection_error"": 7}",1,1,25.132,,128,,,,8.216,20,25.111,5.1,28.227
+s2_failure,baseline,5,baseline,peer3,True,8.28,7.729,256,0,"{""peer1"": 128, ""peer2"": 128}",0,0,{},0,0,0.08,,,,,,,,,,
+s2_failure,crash,5,crash,peer3,True,12.43,5.149,256,0,"{""peer1"": 191, ""peer2"": 65}",0,4,"{""connection_error"": 4}",1,0,0.093,,131,2.017,125,2,4.226,,,,
+s2_failure,outage,5,outage,peer2,True,41.526,1.541,256,0,"{""peer1"": 256}",0,7,"{""connection_error"": 7}",1,1,25.118,,128,,,,8.234,20,25.079,5.069,28.244

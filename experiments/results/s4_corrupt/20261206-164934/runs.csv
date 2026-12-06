@@ -1,0 +1,16 @@
+experiment,config,repeat,downloader,corrupt_rate,ok,seconds,throughput_mib_s,chunks_received,already_had,chunks_by_source,hash_failures,other_failures,failure_reasons,peers_dropped,peers_revived,longest_gap_s,fail_reason,corrupted_by_bad_peer,distinct_chunks_rejected,rejected_all_really_corrupt,bad_chunks_accepted,clean_chunks_from_bad_peer
+s4_corrupt,baseline,1,peer3,0.0,True,8.284,7.726,256,0,"{""peer1"": 128, ""peer2"": 128}",0,0,{},0,0,0.082,,,,,,
+s4_corrupt,bad20,1,peer3,0.2,True,12.278,5.213,256,0,"{""bad_peer"": 67, ""peer1"": 189}",23,0,"{""hash_mismatch"": 23}",1,1,0.195,,51,23,True,0,67
+s4_corrupt,bad50,1,peer3,0.5,True,15.605,4.101,256,0,"{""bad_peer"": 16, ""peer1"": 240}",17,0,"{""hash_mismatch"": 17}",3,2,0.108,,128,17,True,0,16
+s4_corrupt,baseline,2,peer3,0.0,True,8.271,7.738,256,0,"{""peer1"": 128, ""peer2"": 128}",0,0,{},0,0,0.114,,,,,,
+s4_corrupt,bad20,2,peer3,0.2,True,12.268,5.217,256,0,"{""bad_peer"": 67, ""peer1"": 189}",23,0,"{""hash_mismatch"": 23}",1,1,0.095,,51,23,True,0,67
+s4_corrupt,bad50,2,peer3,0.5,True,14.699,4.354,256,0,"{""bad_peer"": 27, ""peer1"": 229}",19,0,"{""hash_mismatch"": 19}",2,2,0.118,,128,19,True,0,27
+s4_corrupt,baseline,3,peer3,0.0,True,8.257,7.751,256,0,"{""peer1"": 128, ""peer2"": 128}",0,0,{},0,0,0.097,,,,,,
+s4_corrupt,bad20,3,peer3,0.2,True,9.325,6.863,256,0,"{""bad_peer"": 111, ""peer1"": 145}",32,0,"{""hash_mismatch"": 32}",0,0,0.078,,51,32,True,0,111
+s4_corrupt,bad50,3,peer3,0.5,True,15.401,4.156,256,0,"{""bad_peer"": 17, ""peer1"": 239}",17,0,"{""hash_mismatch"": 17}",3,2,0.089,,128,17,True,0,17
+s4_corrupt,baseline,4,peer3,0.0,True,8.305,7.706,256,0,"{""peer1"": 128, ""peer2"": 128}",0,0,{},0,0,0.075,,,,,,
+s4_corrupt,bad20,4,peer3,0.2,True,9.145,6.998,256,0,"{""bad_peer"": 114, ""peer1"": 142}",27,0,"{""hash_mismatch"": 27}",0,0,0.08,,51,27,True,0,114
+s4_corrupt,bad50,4,peer3,0.5,True,15.206,4.209,256,0,"{""bad_peer"": 19, ""peer1"": 237}",16,0,"{""hash_mismatch"": 16}",3,2,0.107,,128,16,True,0,19
+s4_corrupt,baseline,5,peer3,0.0,True,8.281,7.729,256,0,"{""peer1"": 127, ""peer2"": 129}",0,0,{},0,0,0.124,,,,,,
+s4_corrupt,bad20,5,peer3,0.2,True,12.2,5.246,256,0,"{""bad_peer"": 68, ""peer1"": 188}",20,0,"{""hash_mismatch"": 20}",1,1,0.108,,51,20,True,0,68
+s4_corrupt,bad50,5,peer3,0.5,True,15.347,4.17,256,0,"{""bad_peer"": 16, ""peer1"": 240}",22,0,"{""hash_mismatch"": 22}",3,2,0.097,,128,22,True,0,16

@@ -12,12 +12,15 @@
 # keeps one connection per worker for REQUEST_CHUNK. HAVE and
 # GET_MANIFEST are still sent on their own connection. The
 # server closes a connection that has been idle for 10 seconds,
-# and some peers close after every reply, so a client must be
-# ready to open a new connection and repeat a request when a
-# reused connection turns out to be closed before any reply
-# byte arrived. After a timeout, a connection error, a
-# malformed message or an unexpected reply, the client closes
-# the connection and uses a new one.
+# and some peers close after every reply. Before reusing a
+# connection the client checks it without waiting: closed on
+# purpose (FIN) -> open a new one, not a failure; reset (RST,
+# e.g. a crashed peer) -> a failure at once. A request answered
+# by a polite close before any reply byte (a race with the
+# idle timeout) is repeated once on a new connection. After a
+# timeout, a connection error, a malformed message or an
+# unexpected reply, the client closes the connection and uses
+# a new one.
 #
 # Every message has:
 #   "type"        - message type (e.g. REGISTER, CHUNK).

@@ -1,0 +1,52 @@
+
+========== BAD PEER ==========
+Peer ID:       bad_peer
+Port:          19861
+Advertised IP: not set (tracker uses the connection source address)
+Corrupt rate:  50%
+Random seed:   42
+Corrupt chunks (128): [1, 6, 7, 8, 11, 14, 16, 17, 18, 20, 22, 23, 24, 25, 26, 31, 35, 36, 39, 40, 41, 43, 49, 50, 53, 54, 55, 56, 57, 58, 59, 62, 63, 67, 68, 69, 70, 71, 74, 75, 80, 83, 86, 87, 88, 90, 91, 92, 93, 94, 96, 97, 101, 102, 107, 108, 109, 114, 116, 117, 118, 126, 127, 129, 136, 137, 138, 139, 141, 142, 143, 145, 147, 148, 149, 150, 151, 154, 155, 158, 160, 162, 165, 166, 167, 169, 171, 173, 176, 178, 179, 180, 181, 183, 186, 188, 189, 193, 194, 195, 196, 197, 199, 200, 201, 205, 206, 207, 212, 217, 221, 224, 228, 233, 235, 236, 237, 239, 240, 243, 246, 247, 248, 249, 251, 253, 254, 255]
+[BAD PEER] Registered as seed: bad_peer
+
+[BAD PEER] Listening on port 19861
+[BAD PEER] Ready to receive requests
+[BAD PEER] Press Ctrl+C to stop
+
+[BAD PEER] Sending clean chunk 122
+[BAD PEER] Sending clean chunk 111
+[BAD PEER] Sending CORRUPTED chunk 129
+[BAD PEER] Sending clean chunk 65
+[BAD PEER] Sending CORRUPTED chunk 236
+[BAD PEER] Sending clean chunk 182
+[BAD PEER] Sending CORRUPTED chunk 143
+[BAD PEER] Sending clean chunk 226
+[BAD PEER] Sending CORRUPTED chunk 150
+[BAD PEER] Sending CORRUPTED chunk 7
+[BAD PEER] Sending CORRUPTED chunk 58
+[BAD PEER] Sending CORRUPTED chunk 138
+[BAD PEER] Sending clean chunk 232
+[BAD PEER] Sending clean chunk 95
+[BAD PEER] Sending clean chunk 191
+[BAD PEER] Sending CORRUPTED chunk 217
+[BAD PEER] Sending CORRUPTED chunk 139
+[BAD PEER] Sending clean chunk 218
+[BAD PEER] Sending CORRUPTED chunk 23
+[BAD PEER] Sending CORRUPTED chunk 201
+[BAD PEER] Sending clean chunk 76
+[BAD PEER] Sending clean chunk 19
+[BAD PEER] Sending CORRUPTED chunk 206
+[BAD PEER] Sending CORRUPTED chunk 91
+[BAD PEER] Sending clean chunk 230
+[BAD PEER] Sending CORRUPTED chunk 25
+[BAD PEER] Sending clean chunk 216
+[BAD PEER] Sending clean chunk 161
+[BAD PEER] Sending clean chunk 202
+[BAD PEER] Sending CORRUPTED chunk 167
+[BAD PEER] Sending CORRUPTED chunk 145
+[BAD PEER] Sending CORRUPTED chunk 180
+[BAD PEER] Sending CORRUPTED chunk 173
+[BAD PEER] Sending clean chunk 163
+[BAD PEER] Sending CORRUPTED chunk 53
+[BAD PEER] Sending CORRUPTED chunk 255
+[BAD PEER] Sending CORRUPTED chunk 54
+[BAD PEER] Sending CORRUPTED chunk 31

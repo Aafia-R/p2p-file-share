@@ -1,0 +1,11 @@
+[peer2] running on port 19801. Ctrl+C to stop.
+downloading from 1 peer(s), 2 workers (0/256 chunks already here)
+  32/256 chunks
+  65/256 chunks
+  98/256 chunks
+  129/256 chunks
+  160/256 chunks
+  193/256 chunks
+  225/256 chunks
+download complete: transfer 41.537 s, total 41.714 s, whole-file hash MATCHES: C:\Users\hiaaf\AppData\Local\Temp\exp_s2_failure_9rttxspr\data\peer2\testfile.bin
+[peer2] download verified, now seeding

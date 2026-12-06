@@ -542,7 +542,11 @@ The downloader keeps one connection per worker thread and sends that worker's RE
 
 HAVE and GET_MANIFEST are small and rare. The downloader still sends each of them on its own connection.
 
-The server closes a peer-to-peer connection that has been idle for 10 seconds. Some peers (old-style peers, some test peers) close the connection after every reply. If the downloader finds that a reused connection was already closed before any reply byte arrived, it opens a new connection and repeats the request once. This is not counted as a failure.
+The server closes a peer-to-peer connection that has been idle for 10 seconds. Some peers (old-style peers such as `tests/bad_peer.py`) close the connection after every reply. Before reusing a connection, the downloader therefore checks it without waiting:
+
+- **Closed on purpose** by the peer (a normal TCP close, FIN): the downloader opens a new connection. Nothing was sent yet, so this is not a failure.
+- **Reset** (RST): on Windows, a peer process that crashes resets its connections. This counts as a failure at once, so a dead peer is detected without first spending a reconnect attempt on it (a refused connection takes about 2 seconds on Windows).
+- If the peer closes the connection on purpose just as a request is sent (a race with the idle timeout), the request is repeated once on a new connection. This is not counted as a failure.
 
 The downloader closes its connection after a timeout, a connection error, a malformed message or an unexpected reply, because a late reply could otherwise arrive and put the stream out of sync. It keeps the connection after an ERROR not_found reply or a chunk whose hash does not match, because the reply was well-formed.
 

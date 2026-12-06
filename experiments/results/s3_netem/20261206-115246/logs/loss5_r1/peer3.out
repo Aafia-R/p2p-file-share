@@ -1,0 +1,12 @@
+[peer3] running on port 19762. Ctrl+C to stop.
+downloading from 2 peer(s), 4 workers (0/256 chunks already here)
+  34/256 chunks
+  67/256 chunks
+  98/256 chunks
+  131/256 chunks
+  164/256 chunks
+  195/256 chunks
+  228/256 chunks
+  256/256 chunks
+download complete: transfer 11.319 s, total 11.422 s, whole-file hash MATCHES: /tmp/exp_s3_netem_wb_1dlv9/data/peer3/testfile.bin
+[peer3] download verified, now seeding

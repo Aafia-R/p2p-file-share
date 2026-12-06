@@ -6,6 +6,9 @@ here):  python -m pip install matplotlib
 
     python -m experiments.make_graphs                  (newest result of every experiment)
     python -m experiments.make_graphs experiments/results/s1_parallel/20261205-160000
+    python -m experiments.make_graphs --compare OLD_FOLDER NEW_FOLDER [OLD_LABEL NEW_LABEL]
+        (two runs of the same experiment side by side, e.g. before and after a
+        protocol change; saved in NEW_FOLDER as <exp>_<old>_vs_<new>.png)
 
 The graphs are saved next to that session's runs.csv / summary.csv:
     s1_download_time.png   mean download time per number of sources, with the ideal
@@ -168,6 +171,32 @@ def s4(folder):
 
 
 GRAPHS = {"s1_parallel": s1, "s2_failure": s2, "s3_netem": s3, "s4_corrupt": s4}
+KEY = {"s1_parallel": "sources", "s2_failure": "scenario", "s3_netem": "condition",
+       "s4_corrupt": "config"}
+
+
+def compare(old, new, labels=("before", "after")):
+    """Mean download time of two sessions of the SAME experiment side by side,
+    e.g. before and after a protocol change. Saved in the newer folder."""
+    name = os.path.basename(os.path.dirname(new))
+    key = KEY[name]
+    a = {r[key]: r for r in read_csv(os.path.join(old, "summary.csv"))}
+    b = {r[key]: r for r in read_csv(os.path.join(new, "summary.csv"))}
+    configs = [k for k in b if k in a]
+    fig, ax = plt.subplots(figsize=(6.5, 3.6))
+    width = 0.38
+    for i, (rows, label) in enumerate(((a, labels[0]), (b, labels[1]))):
+        xs = [j + (i - 0.5) * width for j in range(len(configs))]
+        ax.bar(xs, [num(rows[c]["seconds_mean"]) or 0 for c in configs], width=width - 0.03,
+               color=SERIES[i], label=label, zorder=2,
+               yerr=[num(rows[c]["seconds_std"]) or 0 for c in configs],
+               error_kw={"ecolor": TEXT_2, "elinewidth": 1, "capsize": 3})
+    ax.set_xticks(range(len(configs)), configs)
+    ax.set_axisbelow(True)
+    ax.set_ylabel("download time (s)")
+    ax.legend(frameon=False)
+    ax.set_title(f"{name.split('_')[0].upper()}: {labels[0]} vs. {labels[1]}")
+    save(fig, new, f"{name.split('_')[0]}_{labels[0]}_vs_{labels[1]}.png".replace(" ", "_"))
 
 
 def newest_sessions():
@@ -180,6 +209,16 @@ def newest_sessions():
 
 
 def main():
+    if sys.argv[1:2] == ["--compare"]:
+        if len(sys.argv) not in (4, 6):
+            sys.exit("usage: python -m experiments.make_graphs --compare OLD_FOLDER NEW_FOLDER "
+                     "[OLD_LABEL NEW_LABEL]")
+        old, new = (os.path.abspath(f) for f in sys.argv[2:4])
+        labels = tuple(sys.argv[4:6]) or ("before", "after")
+        if os.path.basename(os.path.dirname(old)) != os.path.basename(os.path.dirname(new)):
+            sys.exit("both folders must be results of the same experiment")
+        compare(old, new, labels)
+        return
     folders = sys.argv[1:] or newest_sessions()
     if not folders:
         sys.exit("no results yet: run the experiments first (python -m experiments.run_s1_parallel ...)")

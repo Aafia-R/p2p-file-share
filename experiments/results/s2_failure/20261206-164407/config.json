@@ -1,0 +1,51 @@
+{
+  "experiment": "s2_failure",
+  "started": "2026-12-06 16:44:07",
+  "arguments": {
+    "repeats": 5,
+    "upload_rate": 4.0,
+    "timeout": 300,
+    "analyze": null,
+    "scenarios": [
+      "baseline",
+      "crash",
+      "outage"
+    ],
+    "kill_at": 0.5,
+    "outage": 20
+  },
+  "settings": {
+    "ALLOW_PUBLIC_ADVERTISE": false,
+    "BUFFER_SIZE": 65536,
+    "CHUNK_SIZE": 262144,
+    "FILE_NAME": "testfile.bin",
+    "FILE_SIZE": 67108864,
+    "HASH_ALGO": "sha256",
+    "HAVE_REFRESH_INTERVAL": 2,
+    "HEARTBEAT_INTERVAL": 5,
+    "MAX_PENDING_PER_PEER": 2,
+    "MAX_RETRIES": 3,
+    "MISSED_HEARTBEATS": 3,
+    "NETEM_DELAY_MS": [
+      50,
+      100
+    ],
+    "NETEM_LOSS_PERCENT": [
+      1,
+      5
+    ],
+    "NUM_CHUNKS": 256,
+    "NUM_PEERS": 5,
+    "PEER_PORTS": [
+      9101,
+      9102
+    ],
+    "PEER_TIMEOUT": 15,
+    "REQUEST_TIMEOUT": 3,
+    "TRACKER_HOST": "127.0.0.1",
+    "TRACKER_PORT": 9000
+  },
+  "python": "3.13.17",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "git_commit": "e9e2a3c"
+}

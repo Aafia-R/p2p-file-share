@@ -88,7 +88,6 @@ def run_outage(run, args, kill_at):
     resumed = first_chunk_after(events, killed)
     extra = {
         "downloader": "peer2",
-        "downloader": "peer3",
         "chunks_before_kill": sum(1 for e in events
                                   if e["type"] == "CHUNK_RECEIVED" and e["ts"] <= killed),
         "outage_s": args.outage,

@@ -1,0 +1,11 @@
+[peer3] running on port 19782. Ctrl+C to stop.
+downloading from 2 peer(s), 4 workers (0/256 chunks already here)
+  37/256 chunks
+  70/256 chunks
+  96/256 chunks
+  129/256 chunks
+  161/256 chunks
+  194/256 chunks
+  226/256 chunks
+download complete: transfer 8.257 s, total 8.457 s, whole-file hash MATCHES: C:\Users\hiaaf\AppData\Local\Temp\exp_s4_corrupt_t24kkfxc\data\peer3\testfile.bin
+[peer3] download verified, now seeding

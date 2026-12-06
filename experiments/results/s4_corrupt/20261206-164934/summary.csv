@@ -1,0 +1,4 @@
+config,runs,ok_runs,seconds_mean,seconds_std,seconds_min,seconds_max,throughput_mib_s_mean,throughput_mib_s_std,throughput_mib_s_min,throughput_mib_s_max,hash_failures_mean,hash_failures_std,hash_failures_min,hash_failures_max,extra_time_vs_baseline_s
+baseline,5,5,8.28,0.018,8.257,8.305,7.73,0.017,7.706,7.751,0.0,0.0,0.0,0.0,0.0
+bad20,5,5,11.043,1.652,9.145,12.278,5.907,0.935,5.213,6.998,25.0,4.637,20.0,32.0,2.763
+bad50,5,5,15.252,0.34,14.699,15.605,4.198,0.095,4.101,4.354,18.2,2.387,16.0,22.0,6.972

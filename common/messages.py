@@ -1,9 +1,24 @@
 
 # ============================================================
+## ============================================================
 # MESSAGE CONTRACT
 #
-# Each TCP connection carries one request and, where defined,
-# one response, then closes.
+# Tracker connections (REGISTER, HEARTBEAT, GET_PEERS) carry
+# exactly one request and, where defined, one response, then
+# close.
+#
+# Peer <-> peer connections may carry SEVERAL requests, one
+# after another: the next request is sent only after the
+# previous reply has been completely received. The downloader
+# keeps one connection per worker for REQUEST_CHUNK. HAVE and
+# GET_MANIFEST are still sent on their own connection. The
+# server closes a connection that has been idle for 10 seconds,
+# and some peers close after every reply, so a client must be
+# ready to open a new connection and repeat a request when a
+# reused connection turns out to be closed before any reply
+# byte arrived. After a timeout, a connection error, a
+# malformed message or an unexpected reply, the client closes
+# the connection and uses a new one.
 #
 # Every message has:
 #   "type"        - message type (e.g. REGISTER, CHUNK).

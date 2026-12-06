@@ -647,6 +647,119 @@ try:
     got = download.get_peer_list(("127.0.0.1", 19457), "dl")
     assert got == [good], got
     print("TEST 24 OK: PEER_LIST without a peers list -> ValueError; malformed records skipped")
+    # ---- helper for tests 25-28: a fake peer that serves SEVERAL requests per
+    #      connection and counts the TCP connections that carried chunk requests
+    def testfile_chunk(n):
+        with open(os.path.join(DATA, "testfile.bin"), "rb") as f:
+            f.seek(n * CHUNK_SIZE)
+            return f.read(CHUNK_SIZE)
+
+    class ReusePeer(threading.Thread):
+        """max_per_conn: close the connection after this many replies
+        (None = keep serving until the client closes; 1 = old style peer).
+        mute_first: the first N chunk requests are answered only after
+        late_after seconds (too late: the client has given up by then).
+        drop: read a chunk request and close without any reply."""
+        def __init__(self, port, max_per_conn=None, mute_first=0, late_after=0.0, drop=False):
+            super().__init__(daemon=True)
+            self.s = socket.socket()
+            self.s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.s.bind(("127.0.0.1", port)); self.s.listen(50)
+            self.max_per_conn, self.mute_first = max_per_conn, mute_first
+            self.late_after, self.drop = late_after, drop
+            self.chunk_connections = 0        # connections that carried a REQUEST_CHUNK
+            self.lock = threading.Lock()
+        def run(self):
+            while True:
+                c, _ = self.s.accept()
+                threading.Thread(target=self.serve, args=(c,), daemon=True).start()
+        def serve(self, c):
+            replies, counted = 0, False
+            try:
+                while self.max_per_conn is None or replies < self.max_per_conn:
+                    try:
+                        h, _ = M.receive_message(c)
+                    except (OSError, ValueError):
+                        return                # the client closed the connection
+                    if h["type"] == "HAVE":
+                        M.send_message(c, {"type": "HAVE", "chunks": list(range(NUM_CHUNKS))})
+                    elif h["type"] == "REQUEST_CHUNK":
+                        with self.lock:
+                            if not counted:
+                                counted = True
+                                self.chunk_connections += 1
+                            mute = self.mute_first > 0
+                            if mute:
+                                self.mute_first -= 1
+                        if self.drop:
+                            return            # close without answering
+                        if mute:
+                            time.sleep(self.late_after)
+                        n = h["chunk_id"]
+                        M.send_message(c, {"type": "CHUNK", "chunk_id": n}, testfile_chunk(n))
+                    replies += 1
+            except OSError:
+                pass                          # e.g. the client is gone when a late reply is sent
+            finally:
+                c.close()
+
+    # ---- 25. connection reuse: far fewer TCP connections than chunks -------
+    reuse = ReusePeer(19460); reuse.start()
+    ok, base, out = run("t25", [peer(19460)])
+    assert ok and file_hash(out) == ORIGINAL_HASH
+    assert len(events(base, "t25", "CHUNK_RECEIVED")) == NUM_CHUNKS
+    assert reuse.chunk_connections <= 4, \
+        f"{reuse.chunk_connections} connections for {NUM_CHUNKS} chunks (expected about 2)"
+    print(f"TEST 25 OK: {NUM_CHUNKS} chunks over only {reuse.chunk_connections} TCP connection(s) "
+          f"(2 workers, one connection each)")
+
+    # ---- 26. a reused connection closed by the server is reopened, NOT a failure
+    oldstyle = ReusePeer(19461, max_per_conn=1); oldstyle.start()   # closes after every reply
+    conn = download.ChunkConnection("127.0.0.1", 19461)
+    data0, reason0 = download.fetch_chunk(peer(19461), 0, conn)
+    assert data0 == testfile_chunk(0) and reason0 is None
+    time.sleep(0.3)                                          # the server has closed the connection now
+    data1, reason1 = download.fetch_chunk(peer(19461), 1, conn)
+    assert data1 == testfile_chunk(1) and reason1 is None, reason1   # no failure reported
+    assert oldstyle.chunk_connections == 2, oldstyle.chunk_connections
+    conn.close()
+    # a FRESH connection that is closed before any reply is a real failure (no hidden retry)
+    dropper = ReusePeer(19462, drop=True); dropper.start()
+    data, reason = download.fetch_chunk(peer(19462), 0)
+    assert data is None and reason == "connection_error", reason
+    assert dropper.chunk_connections == 1, "a fresh connection must not be retried"
+    print("TEST 26 OK: closed reused connection reopened without a failure; "
+          "a failing fresh connection is still reported")
+
+    # ---- 27. after a timeout the connection is closed; the next request uses a new one
+    old_timeout = download.CHUNK_READ_TIMEOUT
+    download.CHUNK_READ_TIMEOUT = 1.0
+    try:
+        slow = ReusePeer(19463, mute_first=1, late_after=2.5); slow.start()
+        conn = download.ChunkConnection("127.0.0.1", 19463)
+        t0 = time.time()
+        data, reason = download.fetch_chunk(peer(19463), 0, conn)
+        assert data is None and reason == "timeout", reason
+        assert 0.8 < time.time() - t0 < 2.5
+        assert conn.sock is None, "connection must be closed after a timeout"
+        assert slow.chunk_connections == 1
+        data1, reason1 = download.fetch_chunk(peer(19463), 1, conn)   # the late reply for chunk 0 comes later
+        assert data1 == testfile_chunk(1) and reason1 is None, reason1
+        assert slow.chunk_connections == 2, "the next request must use a NEW connection"
+        conn.close()
+    finally:
+        download.CHUNK_READ_TIMEOUT = old_timeout
+    print("TEST 27 OK: timeout closed the connection; next request used a new one and got the right chunk")
+
+    # ---- 28. an old-style peer (closes after every reply) still gives a complete download
+    oldpeer = ReusePeer(19464, max_per_conn=1); oldpeer.start()
+    ok, base, out = run("t28", [peer(19464)])
+    assert ok and file_hash(out) == ORIGINAL_HASH
+    assert not events(base, "t28", "CHUNK_FAILED"), "closed reused connections must not count as failures"
+    assert not events(base, "t28", "PEER_DROPPED") and not events(base, "t28", "PEER_BACKOFF")
+    assert oldpeer.chunk_connections >= NUM_CHUNKS, oldpeer.chunk_connections
+    assert_each_chunk_once(base, "t28")
+    print("TEST 28 OK: old-style peer (one reply per connection): correct file, no failures, peer not dropped")
 
     print("ALL DOWNLOAD TESTS PASSED")
 

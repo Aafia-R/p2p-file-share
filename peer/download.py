@@ -7,8 +7,28 @@ checks the whole file.
 How it works
     * TWO worker threads per source peer, named "<peer id>#0" and "<peer id>#1"
       (MAX_PENDING_PER_PEER). Each worker has one blocking request at a time,
-      each request uses its own TCP connection, so a peer has at most 2
-      requests waiting. 4 peers -> 8 workers.
+      so a peer has at most 2 requests waiting. 4 peers -> 8 workers.
+    * CONNECTION REUSE: each worker keeps ONE open TCP connection to its
+      source peer and sends its REQUEST_CHUNK requests one after another over
+      it (a ChunkConnection). This avoids a new TCP handshake and a new TCP
+      slow start for every chunk. The two workers of a peer use two separate
+      connections, so a connection never carries two requests at once.
+      Connecting uses REQUEST_TIMEOUT, reading a CHUNK reply uses
+      CHUNK_READ_TIMEOUT.
+    * The connection is CLOSED after a timeout, a connection error, a broken
+      message or an unexpected reply (a late reply could arrive later and put
+      the stream out of sync); the next request opens a new one. It is KEPT
+      after a correct ERROR "not_found" reply or a hash mismatch, because the
+      reply itself was well-formed.
+    * A reused connection may already have been closed by the other side (the
+      server closes idle connections after 10 s, old-style peers close after
+      every reply). If that is detected BEFORE any reply byte arrives, the
+      request is repeated ONCE on a fresh connection and this is NOT counted
+      as a failure. A fresh connection that fails is a real failure.
+    * The worker closes its connection when it exits (peer dropped, download
+      stopped, crash). Revived peers get new workers with new connections.
+    * HAVE, GET_MANIFEST and tracker requests (GET_PEERS) still use one
+      connection per request: they are small and rare.
     * peer id = the real machine, worker id = one thread. The Scheduler hands
       out chunks per worker, but remembers holdings and failures per PEER.
     * The two workers of a peer share one failure count. A peer is dropped
@@ -23,7 +43,8 @@ How it works
       REVIVE_COOLDOWN seconds, using the address the tracker reports now.
     * A chunk gets MAX_RETRIES attempts per round. After that it gets a new
       round as soon as a peer that has not failed it reports it in HAVE (for
-      example a peer that joined later), or else after GIVE_UP_COOLDOWN s. The download fails only when no new chunk has arrived for
+      example a peer that joined later), or else after GIVE_UP_COOLDOWN s.
+      The download fails only when no new chunk has arrived for
       NO_PROGRESS_TIMEOUT seconds, or, without tracker polling, when no
       worker is left.
     * Chunk order is "random" (a fixed shuffled order per downloader, seeded
@@ -43,6 +64,9 @@ Called by peer.py:
     may retry: repeated calls with the same manifest are safe and resume from
     the verified chunks), and ValueError for an invalid manifest (do not retry).
 peer.py must call chunk_store.set_folder(...) and logger.init_logger(peer_id) first.
+
+fetch_chunk(peer, n) still works on its own (one connection, closed after the
+request). fetch_chunk(peer, n, conn) reuses a ChunkConnection.
 
 Limitation: manifest validation checks structure and project settings, NOT
 that the hashes are genuine. A peer that sends a well-formed but made-up
@@ -111,10 +135,10 @@ def _split_address(address):
 
 
 def _ask(host, port, header, read_timeout=None):
-    """One request, one reply, one connection (as in the message contract).
-    REQUEST_TIMEOUT applies to connecting. Every later send/read uses
-    read_timeout if given (chunk transfers: a pause on a slow or lossy link
-    is not a dead peer), else REQUEST_TIMEOUT too."""
+    """One request, one reply, one connection. Used for HAVE, GET_MANIFEST and
+    tracker requests (small and rare). REQUEST_TIMEOUT applies to connecting.
+    Every later send/read uses read_timeout if given, else REQUEST_TIMEOUT too.
+    (Chunk requests no longer use this: see ChunkConnection / fetch_chunk.)"""
     with socket.create_connection((host, port), timeout=REQUEST_TIMEOUT) as s:
         if read_timeout is not None:
             s.settimeout(read_timeout)
@@ -218,22 +242,86 @@ def get_have(peer):
             if isinstance(n, int) and not isinstance(n, bool) and 0 <= n < NUM_CHUNKS}
 
 
-def fetch_chunk(peer, n):
+class ChunkConnection:
+    """One reusable TCP connection to one peer, used only for REQUEST_CHUNK.
+    sock is None while the connection is closed. It is opened when the first
+    request needs it and closed after a failure or by the owner (the worker).
+    Only ONE thread may use a ChunkConnection (each worker has its own)."""
+
+    def __init__(self, host, port):
+        self.host = host
+        self.port = port
+        self.sock = None
+
+    def open(self):
+        """Connect (REQUEST_TIMEOUT applies to connecting)."""
+        self.sock = socket.create_connection((self.host, self.port),
+                                             timeout=REQUEST_TIMEOUT)
+
+    def close(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+
+
+def fetch_chunk(peer, n, conn=None):
     """REQUEST_CHUNK. Returns (data, None) or (None, reason).
-    reason: timeout / connection_error / not_found / bad_request / bad_reply"""
+    reason: timeout / connection_error / not_found / bad_request / bad_reply
+
+    conn: optional ChunkConnection that is kept open between calls. Without
+    it, a temporary connection is used and closed (one request, as before).
+
+    Rules for a connection that is reused:
+      * timeout, connection error, malformed message, bad_reply -> the
+        connection is closed (a late reply could break the stream order).
+      * ERROR reply (e.g. not_found) -> the connection is kept.
+      * if the reused connection was already closed by the other side BEFORE
+        any reply byte arrived, the request is repeated ONCE on a fresh
+        connection. That is not a failure. A fresh connection is never
+        retried here: its failure is a real failure."""
+    own = conn is None
+    if own:
+        conn = ChunkConnection(peer["host"], peer["port"])
+    request = {"type": M.REQUEST_CHUNK, "chunk_id": n}
     try:
-        header, data = _ask(peer["host"], peer["port"],
-                            {"type": M.REQUEST_CHUNK, "chunk_id": n},
-                            read_timeout=CHUNK_READ_TIMEOUT)
-    except socket.timeout:
-        return None, "timeout"
-    except (OSError, ValueError):            # refused, reset, closed, broken message
-        return None, "connection_error"
-    if header["type"] == M.ERROR:
-        return None, header.get("reason", "error")
-    if header["type"] != M.CHUNK or header.get("chunk_id") != n:
-        return None, "bad_reply"
-    return data, None
+        for attempt in (1, 2):
+            was_open = conn.sock is not None    # True = reused connection
+            reply_started = False
+            try:
+                if not was_open:
+                    conn.open()
+                conn.sock.settimeout(CHUNK_READ_TIMEOUT)
+                M.send_message(conn.sock, request)
+                # Peek at the first reply byte WITHOUT removing it. If the peer
+                # closed the connection, recv returns b"" (or raises a reset
+                # error): then NO reply byte has arrived, so we know the
+                # connection was dead before our request could be answered.
+                if conn.sock.recv(1, socket.MSG_PEEK) == b"":
+                    raise ConnectionError("peer closed the connection before replying")
+                reply_started = True
+                header, data = M.receive_message(conn.sock)
+            except socket.timeout:
+                conn.close()
+                return None, "timeout"
+            except (OSError, ValueError):       # refused, reset, closed, broken message
+                conn.close()
+                if was_open and not reply_started and attempt == 1:
+                    continue                    # stale reused connection: retry once, fresh
+                return None, "connection_error"
+
+            if header["type"] == M.ERROR:       # well-formed: connection stays usable
+                return None, header.get("reason", "error")
+            if header["type"] != M.CHUNK or header.get("chunk_id") != n:
+                conn.close()                    # unexpected reply: stream may be out of sync
+                return None, "bad_reply"
+            return data, None
+        return None, "connection_error"         # not reached: attempt 2 always returns above
+    finally:
+        if own:
+            conn.close()
 
 
 def chunk_ok(entry, data, algorithm):
@@ -309,7 +397,8 @@ class _Swarm:
             return st.peer
 
     def start_workers(self, peer):
-        """Start MAX_PENDING_PER_PEER (2) worker threads for a known peer."""
+        """Start MAX_PENDING_PER_PEER (2) worker threads for a known peer.
+        Each worker opens its own connection (new workers = new connections)."""
         for slot in range(MAX_PENDING_PER_PEER):
             worker_id = f"{peer['peer_id']}#{slot}"
             t = threading.Thread(target=peer_worker, name=worker_id, daemon=True,
@@ -392,10 +481,12 @@ def _handle_failure(shared, pid, reason):
 def peer_worker(peer, worker_id, sched, entries, shared):
     """One worker thread of one source peer: ask the scheduler for a chunk,
     request it, check the hash, save it. `entries` maps chunk id -> manifest
-    entry."""
+    entry. The worker owns ONE ChunkConnection to its peer and reuses it for
+    all its chunk requests; it is closed when the worker exits."""
     pid = peer["peer_id"]
     stop = shared.stop
     algorithm = shared.algorithm
+    conn = ChunkConnection(peer["host"], peer["port"])   # opened by the first request
 
     try:
         sched.register_worker(worker_id, pid)
@@ -422,9 +513,9 @@ def peer_worker(peer, worker_id, sched, entries, shared):
                 continue
 
             started = time.time()
-            data, reason = fetch_chunk(peer, n)
+            data, reason = fetch_chunk(peer, n, conn)
             if data is not None and not chunk_ok(entries[n], data, algorithm):
-                data, reason = None, "hash_mismatch"
+                data, reason = None, "hash_mismatch"   # reply was well-formed: connection stays open
 
             if data is None:                    # failed: the chunk goes back to the list
                 logger.log_event("CHUNK_FAILED", {"chunk": n, "from": pid, "reason": reason})
@@ -448,6 +539,7 @@ def peer_worker(peer, worker_id, sched, entries, shared):
                                           "reason": f"unexpected worker exception: {e}",
                                           "traceback": traceback.format_exc(limit=4)})
     finally:
+        conn.close()                            # whatever the reason we stop, free the socket
         sched.release_worker(worker_id)         # give back the chunk we were waiting for
         shared.worker_exit(pid)                 # peer removed only after its last worker
 

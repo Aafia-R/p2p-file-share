@@ -140,3 +140,7 @@ docs/         protocol, design, deployment, experiments, dashboard, tools and te
 - Designed for a trusted LAN: manifests are not signed and peers are not authenticated.
 - A single tracker: running downloads continue without it, but new peers cannot be found.
 - A worker has one request outstanding at a time, so each chunk still waits about one round trip.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
